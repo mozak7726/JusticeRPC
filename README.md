@@ -13,6 +13,7 @@ JusticeRPC is a fork of [jellyfin-rpc](https://github.com/kennethsible/jellyfin-
 
 <p align="center">
   <img src="images/docs/justice_rpc_series.png" alt="Discord Episode Activity with client name and review buttons" width="300" />
+  <br />
   <img src="images/docs/justice_rpc_music.png" alt="Discord Music Activity with client name" width="300" />
 </p>
 
