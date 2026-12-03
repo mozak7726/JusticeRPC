@@ -22,7 +22,7 @@ from ipaddress import ip_address
 from json.decoder import JSONDecodeError
 from logging import LogRecord, handlers
 from typing import Any, cast
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 import aiohttp
 import certifi
@@ -790,6 +790,53 @@ def resolve_movie_provider_urls(
     return None, None
 
 
+REVIEW_SITES = ('imdb', 'rottentomatoes', 'letterboxd')
+
+
+def get_client_label(session_dict: dict[str, Any]) -> str | None:
+    client = str(session_dict.get('Client') or '').strip()
+    device = str(session_dict.get('DeviceName') or '').strip()
+    if client and device:
+        return f'{client} ({device})'
+    return client or device or None
+
+
+async def get_custom_poster(session: ClientSession, url_template: str, imdb_id: str) -> str | None:
+    poster_url = url_template.replace('{imdb_id}', imdb_id)
+    try:
+        async with session.get(poster_url) as response:
+            if response.status == 200 and response.content_type.startswith('image/'):
+                logger.log(15, f'Custom Poster Found ({imdb_id})')
+                return poster_url
+            logger.log(15, f'Custom Poster Not Found ({imdb_id}, HTTP {response.status})')
+    except (aiohttp.ClientError, TimeoutError) as e:
+        logger.warning(f'Custom Poster Network Error ({type(e).__name__})')
+        logger.debug(type(e).__name__, exc_info=True)
+    return None
+
+
+def build_review_buttons(
+    review_sites: list[str], media_type: str, title: str | None, imdb_id: str | None
+) -> list[dict[str, str]]:
+    buttons: list[dict[str, str]] = []
+    if media_type not in ('Movie', 'Episode'):
+        return buttons
+    for site in review_sites:
+        if len(buttons) >= 2:
+            break
+        if site == 'imdb' and imdb_id:
+            buttons.append({'label': 'IMDb', 'url': f'https://www.imdb.com/title/{imdb_id}/'})
+        elif site == 'rottentomatoes' and title:
+            search_url = f'https://www.rottentomatoes.com/search?search={quote_plus(title)}'
+            buttons.append({'label': 'Rotten Tomatoes', 'url': search_url})
+        elif site == 'letterboxd' and imdb_id and media_type == 'Movie':
+            letterboxd_url = f'https://letterboxd.com/imdb/{imdb_id}/'
+            buttons.append({'label': 'Letterboxd', 'url': letterboxd_url})
+    for button in buttons:
+        button['label'] = button['label'][:32]
+    return buttons
+
+
 def check_discord_connect(discord_rpc: AioPresence) -> bool:
     reader = getattr(discord_rpc, 'sock_reader', None)
     writer = getattr(discord_rpc, 'sock_writer', None)
@@ -931,6 +978,20 @@ async def sync_presence(
     hide_media_title = config.getboolean('HIDE_MEDIA_TITLE', False)
     artist_in_status = config.getboolean('ARTIST_IN_STATUS', False)
     imdb_external_urls = config.getboolean('IMDB_EXTERNAL_LINKS', False)
+    show_client_name = config.getboolean('SHOW_CLIENT_NAME', False)
+
+    custom_poster_url = config.get('CUSTOM_POSTER_URL', '').strip()
+    if custom_poster_url and '{imdb_id}' not in custom_poster_url:
+        logger.warning('CUSTOM_POSTER_URL Must Contain {imdb_id}')
+        custom_poster_url = ''
+
+    review_sites: list[str] = []
+    for site in parse_delimited_list(config, 'REVIEW_BUTTONS'):
+        site = site.lower().replace(' ', '')
+        if site in REVIEW_SITES:
+            review_sites.append(site)
+        else:
+            logger.warning(f'Invalid Review Button "{site}"')
 
     user_id, server_name = await await_jellyfin_connect(
         jf_session, config, ini_path, show_server_name, polling_rate
@@ -1312,6 +1373,7 @@ async def sync_presence(
 
                     poster_url = 'large_image'
                     details_url = state_url = None
+                    imdb_id: str | None = None
                     is_https = jf_host.startswith('https://')
 
                     if media_type == 'Episode':
@@ -1334,6 +1396,7 @@ async def sync_presence(
                                     series_ids = series_dict.get('ProviderIds', {})
                                     series_external_urls = series_dict.get('ExternalUrls', [])
                                     tmdb_id = series_ids.get('Tmdb') or series_ids.get('TheMovieDb')
+                                    imdb_id = series_ids.get('Imdb')
                             except (aiohttp.ClientError, TimeoutError, ValueError, KeyError):
                                 logger.debug(
                                     f'Failed to Fetch Series Details ({series_id})', exc_info=True
@@ -1426,6 +1489,7 @@ async def sync_presence(
                         movie_ids = media_dict.get('ProviderIds', {})
                         movie_year = media_dict.get('ProductionYear')
                         tmdb_id = movie_ids.get('Tmdb') or movie_ids.get('TheMovieDb')
+                        imdb_id = movie_ids.get('Imdb')
 
                         if not tmdb_id and tmdb_api_key:
                             logger.warning('No TMDB ID Found. Searching...')
@@ -1577,6 +1641,33 @@ async def sync_presence(
                     ):
                         display_name = f'on {server_name}'
 
+                    if (
+                        custom_poster_url
+                        and imdb_id
+                        and (
+                            custom_poster := await get_custom_poster(
+                                cache_session, custom_poster_url, imdb_id
+                            )
+                        )
+                    ):
+                        poster_url = custom_poster
+
+                    client_label = get_client_label(session_dict) if show_client_name else None
+                    if client_label:
+                        if display_name:
+                            display_name = f'{display_name} • {client_label}'
+                        else:
+                            display_name = client_label
+
+                    review_title = (
+                        media_dict.get('SeriesName')
+                        if media_type == 'Episode'
+                        else media_dict.get('Name')
+                    )
+                    review_buttons = build_review_buttons(
+                        review_sites, media_type, review_title, imdb_id
+                    )
+
                     cached_media_id = media_id
                     cached_kwargs = {
                         'activity_type': activity_type,
@@ -1587,6 +1678,8 @@ async def sync_presence(
                         'state': sanitize_discord_str(state_str),
                         'state_url': state_url,
                         'large_image': poster_url,
+                        'large_text': sanitize_discord_str(client_label),
+                        'buttons': review_buttons or None,
                     }
 
                 except KeyError as e:
