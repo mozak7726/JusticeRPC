@@ -1,42 +1,53 @@
 <!-- markdownlint-disable MD033 MD041 -->
 <div align="center">
-  <img alt="Jellyfin RPC Banner" src="https://raw.githubusercontent.com/kennethsible/jellyfin-rpc/refs/heads/main/images/docs/jellyfin_rpc_banner.svg" width="600">
+  <img alt="JusticeRPC Banner" src="images/docs/justice_rpc_banner.png" width="600">
 </div>
-<p align="center">
-<img src="https://github.com/kennethsible/jellyfin-rpc/actions/workflows/pyinstaller.yaml/badge.svg" alt="PyInstaller Release" />
-<img src="https://img.shields.io/github/downloads/kennethsible/jellyfin-rpc/total?label=GitHub%20Downloads&color=34cf58&labelColor=555" alt="GitHub Downloads" />
-</p>
 
-Jellyfin RPC updates your Discord status with what you're watching or listening to on your Jellyfin server. Make sure your desktop client for Discord is running and your [Activity Sharing](https://support.discord.com/hc/en-us/articles/7931156448919-Activity-Sharing-on-Discord-FAQ) settings are enabled.
+JusticeRPC updates your Discord status with what you're watching or listening to on your Jellyfin server. Make sure your desktop client for Discord is running and your [Activity Sharing](https://support.discord.com/hc/en-us/articles/7931156448919-Activity-Sharing-on-Discord-FAQ) settings are enabled.
+
+JusticeRPC is a fork of [jellyfin-rpc](https://github.com/kennethsible/jellyfin-rpc) by Ken Sible. It adds three optional features:
+
+- **Client name**: shows which Jellyfin client and device you're using (e.g., `Jellyfin Web (Chrome)`).
+- **Custom posters**: uses posters from a custom URL based on the IMDb ID.
+- **Review buttons**: adds buttons linking to IMDb, Rotten Tomatoes or Letterboxd.
 
 <p align="center">
-  <img src="images/docs/jellyfin_rpc_series.png" alt="Discord Episode Activity" width="300" />
-  <img src="images/docs/jellyfin_rpc_music.png" alt="Discord Music Activity" width="300" />
+  <img src="images/docs/justice_rpc_series.png" alt="Discord Episode Activity with client name and review buttons" width="300" />
+  <img src="images/docs/justice_rpc_music.png" alt="Discord Music Activity with client name" width="300" />
 </p>
 
 ## Installation
 
-### Desktop GUI (Windows, macOS, Linux)
+1. Install [Git](https://git-scm.com/downloads) and the [uv](https://docs.astral.sh/uv/getting-started/installation/) package manager.
 
-Download the executable for your platform from the [GitHub Releases](https://github.com/kennethsible/jellyfin-rpc/releases) page. A [Homebrew](https://brew.sh/) Cask is also available for macOS users. If [Gatekeeper](https://github.com/orgs/pyinstaller/discussions/8976) blocks the application on macOS, you might need to strip the quarantine attribute. Similarly, if SmartScreen blocks the application on Windows, select "More info" and then "Run anyway."
+2. Download the project.
 
-#### macOS (Homebrew)
+    ```bash
+    git clone -b mes-ajouts https://github.com/mozak7726/JusticeRPC.git
+    cd JusticeRPC
+    ```
 
-```bash
-brew install --cask kennethsible/tap/jellyfin-rpc
-xattr -rd com.apple.quarantine "/Applications/Jellyfin RPC.app"
+3. Run it with Discord open.
+
+    ```bash
+    uv run jellyfin-rpc                          # command line
+    uv run --extra gui python -m jellyfin_rpc.app  # desktop GUI
+    ```
+
+Close any other Jellyfin RPC app before starting JusticeRPC, otherwise both will update your Discord status.
+
+## Enabling the New Features
+
+Add these lines to your INI file (on Windows: `%AppData%\Jellyfin RPC\jellyfin_rpc.ini`), then restart JusticeRPC:
+
+```ini
+show_client_name = true
+custom_poster_url = https://btttr.cc/poster-n/imdb/poster-default/{imdb_id}.jpg?tag=none
+review_buttons = imdb, rottentomatoes
 ```
 
 > [!NOTE]
-> For Linux users, [AppImageLauncher](https://github.com/TheAssassin/AppImageLauncher) can automatically create a desktop shortcut and place Jellyfin RPC into your system's application launcher.
-
-### Command-Line Interface (CLI)
-
-Install the Python package via [pip](https://pip.pypa.io/en/stable/installation/) and then download [`jellyfin_rpc.ini`](https://github.com/kennethsible/jellyfin-rpc/blob/main/jellyfin_rpc.ini) to configure the CLI tool. Refer to the [CLI usage](#cli-usage-headless) section for more details.
-
-```bash
-pip install git+https://github.com/kennethsible/jellyfin-rpc.git
-```
+> Discord shows at most 2 buttons, and you can't see your own buttons: only other users can.
 
 ## Configuration
 
@@ -48,7 +59,7 @@ After entering your Jellyfin host, click **Connect** and use [Quick Connect](htt
   <img src="images/docs/jellyfin_rpc_gui.png" alt="Jellyfin RPC GUI" />
 </p>
 
-If running in headless/CLI mode, configuration is loaded from an INI file. If you encounter any issues, set the log level to `DEBUG` (via the GUI or INI file) and include the log output when opening a [GitHub issue](https://github.com/kennethsible/jellyfin-rpc/issues).
+If running in headless/CLI mode, configuration is loaded from an INI file. If you encounter any issues, set the log level to `DEBUG` (via the GUI or INI file) and include the log output when opening a [GitHub issue](https://github.com/mozak7726/JusticeRPC/issues).
 
 > [!NOTE]
 > TMDB can *optionally* be used to fetch posters for movies and TV shows. However, you must create a [TMDB account](https://www.themoviedb.org/signup/) and generate an [API key](https://developer.themoviedb.org/docs/getting-started). The Cover Art Archive can be used to fetch album covers without an API key.
@@ -113,7 +124,7 @@ If not specified, configuration and log files default to the following directori
 ## Building from Source
 
 > [!NOTE]
-> For Linux builds, refer to the PyInstaller GitHub Actions workflow ([see here](https://github.com/kennethsible/jellyfin-rpc/blob/main/.github/workflows/pyinstaller.yaml)) and use the system Python installation, as `uv` does not currently include font support ([astral-sh/uv/issues/15668](https://github.com/astral-sh/uv/issues/15668)).
+> For Linux builds, refer to the PyInstaller GitHub Actions workflow ([see here](.github/workflows/pyinstaller.yaml)) and use the system Python installation, as `uv` does not currently include font support ([astral-sh/uv/issues/15668](https://github.com/astral-sh/uv/issues/15668)).
 
 1. Install the [uv](https://docs.astral.sh/uv/getting-started/installation/) package manager.
 
@@ -124,8 +135,8 @@ If not specified, configuration and log files default to the following directori
 2. Clone the GitHub repository.
 
     ```bash
-    git clone https://github.com/kennethsible/jellyfin-rpc.git
-    cd jellyfin-rpc
+    git clone -b mes-ajouts https://github.com/mozak7726/JusticeRPC.git
+    cd JusticeRPC
     ```
 
 3. Build the standalone executable.
