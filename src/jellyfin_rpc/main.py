@@ -16,7 +16,6 @@ from configparser import ConfigParser, SectionProxy
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
-from email.utils import parseaddr
 from importlib.metadata import metadata
 from ipaddress import ip_address
 from json.decoder import JSONDecodeError
@@ -41,9 +40,8 @@ logger = logging.getLogger('RPC')
 logging.addLevelName(15, 'VERBOSE')
 
 pkg_metadata = metadata('jellyfin-rpc')
-contact_info = parseaddr(pkg_metadata['Author-email'])[1]
 RPC_VERSION = pkg_metadata['Version']
-USER_AGENT = f'Jellyfin-RPC/{RPC_VERSION} ( {contact_info} )'
+USER_AGENT = f'JusticeRPC/{RPC_VERSION} ( https://github.com/mozak7726/JusticeRPC )'
 
 
 class RPCError(Exception):

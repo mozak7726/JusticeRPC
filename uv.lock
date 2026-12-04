@@ -516,7 +516,7 @@ wheels = [
 
 [[package]]
 name = "jellyfin-rpc"
-version = "1.14.2"
+version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

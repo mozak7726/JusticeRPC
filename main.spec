@@ -31,6 +31,8 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# direct_url.json only records the local build folder: keep it out of the release
+a.datas = [entry for entry in a.datas if not entry[0].endswith('direct_url.json')]
 pyz = PYZ(a.pure)
 
 exe = EXE(

@@ -381,7 +381,7 @@ class UpdateChecker(QThread):
     def run(self) -> None:
         try:
             response = requests.get(
-                'https://api.github.com/repos/kennethsible/jellyfin-rpc/releases/latest',
+                'https://api.github.com/repos/mozak7726/JusticeRPC/releases/latest',
                 timeout=5,
                 verify=certifi.where(),
             )
@@ -1543,7 +1543,7 @@ class RPCWindow(QWidget):
             self.tray_menu.exec(QCursor.pos())
 
     def show_update_banner(self, version_tag: str) -> None:
-        releases_url = 'https://github.com/kennethsible/jellyfin-rpc/releases'
+        releases_url = 'https://github.com/mozak7726/JusticeRPC/releases'
         html_content = f'Update Available ({__version__} &rarr; {version_tag})'
         html_link = f'<a href="{releases_url}" style="color: #E8B04A; text-decoration: none;">{html_content}</a>'
         self.label_update.setText(html_link)
