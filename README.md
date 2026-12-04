@@ -32,7 +32,7 @@ JusticeRPC is a fork of [jellyfin-rpc](https://github.com/kennethsible/jellyfin-
 2. Download the project.
 
     ```bash
-    git clone -b mes-ajouts https://github.com/mozak7726/JusticeRPC.git
+    git clone https://github.com/mozak7726/JusticeRPC.git
     cd JusticeRPC
     ```
 
@@ -143,7 +143,7 @@ If not specified, configuration and log files default to the following directori
 2. Clone the GitHub repository.
 
     ```bash
-    git clone -b mes-ajouts https://github.com/mozak7726/JusticeRPC.git
+    git clone https://github.com/mozak7726/JusticeRPC.git
     cd JusticeRPC
     ```
 
