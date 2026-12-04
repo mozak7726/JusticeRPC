@@ -6,7 +6,7 @@ from PyInstaller.utils.hooks import collect_data_files
 
 match platform.system():
     case 'Windows':
-        exe_name, coll_name = 'Jellyfin RPC', 'Jellyfin RPC'
+        exe_name, coll_name = 'Justice RPC', 'Justice RPC'
     case 'Darwin':
         exe_name, coll_name = 'jellyfin-rpc', 'jellyfin-rpc'
     case _:

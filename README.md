@@ -19,6 +19,14 @@ JusticeRPC is a fork of [jellyfin-rpc](https://github.com/kennethsible/jellyfin-
 
 ## Installation
 
+### Windows
+
+1. Download `JusticeRPC-Windows.zip` from the [Releases](https://github.com/mozak7726/JusticeRPC/releases) page.
+2. Extract the zip and open `Justice RPC.exe`. Keep the `_internal` folder next to it.
+3. If SmartScreen blocks the app, select "More info" and then "Run anyway."
+
+### From Source (Windows, macOS, Linux)
+
 1. Install [Git](https://git-scm.com/downloads) and the [uv](https://docs.astral.sh/uv/getting-started/installation/) package manager.
 
 2. Download the project.
@@ -31,21 +39,20 @@ JusticeRPC is a fork of [jellyfin-rpc](https://github.com/kennethsible/jellyfin-
 3. Run it with Discord open.
 
     ```bash
-    uv run jellyfin-rpc                          # command line
-    uv run --extra gui python -m jellyfin_rpc.app  # desktop GUI
+    uv run --extra gui python -m jellyfin_rpc.app  # desktop app
+    uv run jellyfin-rpc                            # command line
     ```
 
 Close any other Jellyfin RPC app before starting JusticeRPC, otherwise both will update your Discord status.
 
-## Enabling the New Features
+## Using the New Features
 
-Add these lines to your INI file (on Windows: `%AppData%\Jellyfin RPC\jellyfin_rpc.ini`), then restart JusticeRPC:
+Everything is set in the app, no need to edit any file:
 
-```ini
-show_client_name = true
-custom_poster_url = https://btttr.cc/poster-n/imdb/poster-default/{imdb_id}.jpg?tag=none
-review_buttons = imdb, rottentomatoes
-```
+- **Discord** page: turn on **Show Client Name**, and pick up to 2 **Review Buttons**.
+- **Artwork** page: turn on **Use Custom Posters**. The poster URL is filled in for you.
+
+Changes apply right away, even while connected.
 
 > [!NOTE]
 > Discord shows at most 2 buttons, and you can't see your own buttons: only other users can.
@@ -60,7 +67,7 @@ After entering your Jellyfin host, click **Connect** and use [Quick Connect](htt
   <img src="images/docs/justice_rpc_gui.png" alt="JusticeRPC GUI" width="700" />
 </p>
 
-If running in headless/CLI mode, configuration is loaded from an INI file. If you encounter any issues, set the log level to `DEBUG` (via the GUI or INI file) and include the log output when opening a [GitHub issue](https://github.com/mozak7726/JusticeRPC/issues).
+Every setting is available in the app. The table below lists the matching INI keys, used by the command-line version. If you encounter any issues, set the log level to `DEBUG` (via the GUI or INI file) and include the log output when opening a [GitHub issue](https://github.com/mozak7726/JusticeRPC/issues).
 
 > [!NOTE]
 > TMDB can *optionally* be used to fetch posters for movies and TV shows. However, you must create a [TMDB account](https://www.themoviedb.org/signup/) and generate an [API key](https://developer.themoviedb.org/docs/getting-started). The Cover Art Archive can be used to fetch album covers without an API key.
