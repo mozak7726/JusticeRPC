@@ -990,8 +990,7 @@ class RPCWindow(QWidget):
             'Review Buttons',
             badge='NEW',
             description='Pick up to 2 sites. Each button opens the page of the movie or show '
-            'you are watching (found via Wikidata), or a search if the page is unknown. '
-            "Discord doesn't show you your own buttons: only other users can see them.",
+            'you are watching (found via Wikidata), or a search if the page is unknown.',
         )
         self.review_switches: dict[str, ToggleSwitch] = {}
         for site, (name, description) in REVIEW_SITES.items():
