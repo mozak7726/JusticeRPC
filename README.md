@@ -13,7 +13,7 @@ JusticeRPC is a fork of [jellyfin-rpc](https://github.com/kennethsible/jellyfin-
 - **Review buttons**: adds up to 2 buttons linking to the movie or show on IMDb, TMDB, Letterboxd, Rotten Tomatoes, Metacritic or Trakt.
 
 <p align="center">
-  <img src="images/docs/discord_series.png" alt="Discord Episode Activity with client name and review buttons" width="300" />
+  <img src="images/docs/discord_episode.png" alt="Discord Episode Activity with client name, client logo and review buttons" width="300" />
   <br />
   <img src="images/docs/discord_music.png" alt="Discord Music Activity with client name" width="300" />
 </p>
@@ -58,6 +58,18 @@ Changes apply right away, even while connected.
 > [!NOTE]
 > Discord shows at most 2 buttons.
 
+## Coming Next: New Interface
+
+A new interface is in the works, with smooth animations, liquid glass tabs, a live preview of your Discord status, and a poster comparison where you can search any movie or show. You can try the preview (it reads your Jellyfin server but doesn't change your Discord status):
+
+```bash
+uv run --extra gui python prototype/demo.py
+```
+
+<p align="center">
+  <img src="images/docs/new_interface_preview.png" alt="Preview of the new interface" width="700" />
+</p>
+
 ## Configuration
 
 Jellyfin host can be either a public or local URL for your server. However, posters and album covers won't be retrievable from your Jellyfin server with a local URL (requires HTTPS and must be publicly accessible by Discord). In that case, Jellyfin RPC includes support for public metadata providers such as [TMDB](https://www.themoviedb.org/) and [MusicBrainz](https://musicbrainz.org/) (via the [Cover Art Archive](https://coverartarchive.org/)).
@@ -65,7 +77,7 @@ Jellyfin host can be either a public or local URL for your server. However, post
 After entering your Jellyfin host, click **Connect** and use [Quick Connect](https://jellyfin.org/docs/general/server/quick-connect/) to authenticate with a user access token. To generate an API key instead, go to the server dashboard and select **API Keys** under **Advanced**.
 
 <p align="center">
-  <img src="images/docs/justice_rpc_gui.png" alt="JusticeRPC GUI" width="700" />
+  <img src="images/docs/justice_rpc_app.png" alt="JusticeRPC app, Discord page" width="700" />
 </p>
 
 Every setting is available in the app. The table below lists the matching INI keys, used by the command-line version. If you encounter any issues, set the log level to `DEBUG` (via the GUI or INI file) and include the log output when opening a [GitHub issue](https://github.com/mozak7726/JusticeRPC/issues).
