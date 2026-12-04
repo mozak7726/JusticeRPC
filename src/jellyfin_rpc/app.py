@@ -10,6 +10,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+from collections.abc import Callable
 from configparser import ConfigParser, SectionProxy
 from contextlib import suppress
 from dataclasses import dataclass
@@ -21,7 +22,7 @@ from typing import Protocol
 
 import certifi
 import requests
-from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -31,13 +32,19 @@ from PySide6.QtGui import (
     QIcon,
     QIntValidator,
     QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
     QPalette,
+    QPixmap,
+    QResizeEvent,
     QShowEvent,
     QTextCursor,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -51,6 +58,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QSystemTrayIcon,
     QTextBrowser,
     QVBoxLayout,
@@ -97,9 +105,47 @@ TOOLTIPS = {
     'POLLING_RATE': 'Interval in seconds to poll Jellyfin sessions, or the minimum delay between WebSocket events.',
     'SEEK_THRESHOLD': "Playback jump in seconds required to resync Discord's elapsed timer when seeking.",
     'PAUSED_TIMEOUT': 'Delay in seconds before clearing the activity when paused. Set to 0 to clear immediately.',
+    'SHOW_CLIENT_NAME': 'Shows the Jellyfin client you are using (e.g., "Watching on Jellyfin with Odin").',
+    'CUSTOM_POSTER_URL': 'Uses posters from a custom URL based on the IMDb ID of movies and shows. Falls back to the default poster if the image is not found.',
+    'START_MINIMIZED': 'Starts hidden in the system tray when the connection starts automatically.',
+    'MINIMIZE_ON_CLOSE': 'Keeps JusticeRPC running in the system tray when the window is closed.',
 }
 
 WRAPPED_TOOLTIPS = {key: '\n'.join(textwrap.wrap(desc, width=48)) for key, desc in TOOLTIPS.items()}
+
+
+THEME = {
+    'bg': '#14100c',
+    'sidebar': '#1b150f',
+    'card': '#1d1711',
+    'console': '#110d0a',
+    'input': '#2a2119',
+    'hover': '#261e16',
+    'selected': '#2f2519',
+    'disabled': '#1f1913',
+    'line': '#2e241a',
+    'border': '#3d3023',
+    'text': '#efe6d6',
+    'nav': '#cbbba3',
+    'muted': '#a8977f',
+    'dim': '#6f6252',
+    'gold': '#e8b04a',
+    'gold_light': '#f3c66a',
+    'gold_dark': '#b9771f',
+    'on_gold': '#1a120a',
+    'green': '#6fcf7f',
+}
+
+DEFAULT_POSTER_URL = 'https://btttr.cc/poster-n/imdb/poster-default/{imdb_id}.jpg?tag=none'
+
+REVIEW_SITES = {
+    'imdb': ('IMDb', 'Movies and shows.'),
+    'tmdb': ('TMDB', 'Movies and shows.'),
+    'letterboxd': ('Letterboxd', 'Movies only.'),
+    'rottentomatoes': ('Rotten Tomatoes', 'Movies and shows.'),
+    'metacritic': ('Metacritic', 'Movies and shows.'),
+    'trakt': ('Trakt', 'Movies and shows.'),
+}
 
 
 @dataclass
@@ -382,6 +428,93 @@ class SegmentedButton(QWidget):
         return button.text() if button else ''
 
 
+class ToggleSwitch(QCheckBox):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(40, 22)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def hitButton(self, pos: QPoint) -> bool:
+        return self.rect().contains(pos)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        checked, enabled = self.isChecked(), self.isEnabled()
+        if enabled:
+            track = QColor(THEME['gold'] if checked else '#3a3029')
+            knob = QColor('#fff6e0' if checked else '#b8a990')
+        else:
+            track = QColor('#5a4a33' if checked else '#261f18')
+            knob = QColor('#8a7b66')
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(track)
+        painter.drawRoundedRect(QRectF(self.rect()), 11, 11)
+        painter.setBrush(knob)
+        knob_x = self.width() - 20 if checked else 2
+        painter.drawEllipse(QRectF(knob_x, 2, 18, 18))
+        painter.end()
+
+
+class BannerImage(QWidget):
+    def __init__(self, image_path: str) -> None:
+        super().__init__()
+        self.pixmap = QPixmap(image_path)
+        if self.pixmap.isNull():
+            self.hide()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        if not self.pixmap.isNull():
+            ratio = self.pixmap.height() / self.pixmap.width()
+            self.setFixedHeight(round(self.width() * ratio))
+        super().resizeEvent(event)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(self.rect(), self.pixmap)
+        painter.end()
+
+
+class SettingRow(QFrame):
+    def __init__(self, title: str, description: str = '', badge: str = '') -> None:
+        super().__init__()
+        self.setObjectName('setting_row')
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.switch = ToggleSwitch()
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(12)
+
+        text_layout = QVBoxLayout()
+        text_layout.setSpacing(2)
+        title_layout = QHBoxLayout()
+        title_layout.setSpacing(8)
+        label_title = QLabel(title)
+        label_title.setObjectName('row_title')
+        title_layout.addWidget(label_title)
+        if badge:
+            label_badge = QLabel(badge)
+            label_badge.setObjectName('badge')
+            title_layout.addWidget(label_badge)
+        title_layout.addStretch()
+        text_layout.addLayout(title_layout)
+        if description:
+            label_desc = QLabel(description)
+            label_desc.setObjectName('row_desc')
+            label_desc.setWordWrap(True)
+            text_layout.addWidget(label_desc)
+
+        layout.addLayout(text_layout, stretch=1)
+        layout.addWidget(self.switch, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.switch.isEnabled():
+            self.switch.click()
+        super().mouseReleaseEvent(event)
+
+
 class LibrarySelectorWindow(QDialog):
     def __init__(
         self,
@@ -595,6 +728,8 @@ class RPCWindow(QWidget):
         self.log_queue = log_queue
         self.png_bundle_path = png_bundle_path
         self.png_active_path = png_active_path
+        images_dir = os.path.dirname(os.path.dirname(png_bundle_path))
+        self.banner_path = os.path.join(images_dir, 'assets', 'justice_rpc_banner_wide.png')
 
         self.icon_bundle = QIcon(self.png_bundle_path)
         self.icon_active = QIcon(self.png_active_path)
@@ -642,223 +777,81 @@ class RPCWindow(QWidget):
         self.setup_tray()
 
     def create_window(self) -> None:
-        self.setWindowTitle(f'Jellyfin RPC v{__version__}')
+        self.setWindowTitle(f'Justice RPC v{__version__}')
         if sys.platform != 'darwin':
             self.setWindowIcon(self.icon_bundle)
-        width, height = 860, 625
-        self.setMinimumSize(width, height)
-        self.resize(width, height)
+        self.setMinimumSize(900, 640)
+        self.resize(980, 700)
 
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(25, 10, 25, 18)
+        root_layout = QHBoxLayout(self)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        sidebar = QFrame()
+        sidebar.setObjectName('sidebar')
+        sidebar.setFixedWidth(220)
+        side_layout = QVBoxLayout(sidebar)
+        side_layout.setContentsMargins(16, 24, 16, 18)
+        side_layout.setSpacing(4)
+
+        label_title = QLabel('Justice RPC')
+        label_title.setObjectName('app_title')
+        label_title.setContentsMargins(6, 0, 0, 0)
+        side_layout.addWidget(label_title)
+
+        label_subtitle = QLabel('Discord Rich Presence for Jellyfin')
+        label_subtitle.setObjectName('app_subtitle')
+        label_subtitle.setWordWrap(True)
+        label_subtitle.setContentsMargins(6, 0, 0, 0)
+        side_layout.addWidget(label_subtitle)
+        side_layout.addSpacing(22)
+
+        self.stack = QStackedWidget()
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        pages: list[tuple[str, str, Callable[[QVBoxLayout], None], bool]] = [
+            ('Home', '', self.build_home_page, False),
+            ('Discord', 'Choose what your Discord status shows.', self.build_discord_page, True),
+            ('Artwork', 'Posters and album covers.', self.build_artwork_page, True),
+            ('Filters', 'Hide some libraries or tags from Discord.', self.build_filter_page, True),
+            ('Settings', 'System and advanced options.', self.build_settings_page, True),
+        ]
+        for index, (name, subtitle, builder, scrollable) in enumerate(pages):
+            button_nav = QPushButton(name)
+            button_nav.setObjectName('nav')
+            button_nav.setCheckable(True)
+            button_nav.setFixedHeight(38)
+            button_nav.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.nav_group.addButton(button_nav, index)
+            side_layout.addWidget(button_nav)
+            self.stack.addWidget(self.create_page(name, subtitle, builder, scrollable))
+        self.nav_group.idClicked.connect(self.show_page)
+
+        side_layout.addStretch()
 
         self.label_update = QLabel('')
+        self.label_update.setObjectName('update')
         self.label_update.setOpenExternalLinks(True)
-        self.label_update.setStyleSheet('font-weight: bold; font-size: 14px;')
+        self.label_update.setWordWrap(True)
         self.label_update.hide()
-        main_layout.addWidget(self.label_update, alignment=Qt.AlignmentFlag.AlignCenter)
+        side_layout.addWidget(self.label_update)
 
-        grid_layout = QHBoxLayout()
-        grid_layout.setSpacing(35)
-        main_layout.addLayout(grid_layout, stretch=1)
+        self.label_status = QLabel()
+        self.label_status.setObjectName('status')
+        side_layout.addWidget(self.label_status)
+        side_layout.addSpacing(6)
 
-        col1 = QVBoxLayout()
-        col1.setSpacing(8)
-        col2 = QVBoxLayout()
-        col2.setSpacing(8)
-        col3 = QVBoxLayout()
-        col3.setSpacing(8)
-
-        grid_layout.addLayout(col1, stretch=1)
-        grid_layout.addLayout(col2, stretch=1)
-        grid_layout.addLayout(col3, stretch=1)
-
-        col1.addWidget(self.create_header('Jellyfin Settings'))
-        self.entries['JELLYFIN_HOST'] = self.create_labeled_entry(
-            col1, 'Jellyfin Host', tooltip=WRAPPED_TOOLTIPS['JELLYFIN_HOST']
-        )
-        self.entries['JELLYFIN_API_KEY'] = self.create_labeled_entry(
-            col1,
-            'Jellyfin API Key',
-            placeholder='Leave Blank for Quick Connect',
-            tooltip=WRAPPED_TOOLTIPS['JELLYFIN_API_KEY'],
-            obfuscate=True,
-        )
-        self.entries['JELLYFIN_USERNAME'] = self.create_labeled_entry(
-            col1,
-            'Jellyfin Username',
-            placeholder='Leave Blank for Quick Connect',
-            tooltip=WRAPPED_TOOLTIPS['JELLYFIN_USERNAME'],
-        )
-
-        group_library = QFrame()
-        group_library.setObjectName('filter_group')
-        group_library_layout = QVBoxLayout(group_library)
-        group_library_layout.setContentsMargins(4, 4, 4, 4)
-        group_library_layout.setSpacing(4)
-
-        self.segmented_filter_mode = SegmentedButton(['Denylist', 'Allowlist'])
-        self.segmented_filter_mode.setToolTip(WRAPPED_TOOLTIPS['LIBRARY_FILTER_MODE'])
-        self.segmented_filter_mode.button_group.buttonClicked.connect(self.on_setting_changed)
-        group_library_layout.addWidget(self.segmented_filter_mode)
-
-        button_select_libraries = QPushButton('Select Libraries')
-        button_select_libraries.setFixedHeight(28)
-        button_select_libraries.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_select_libraries.clicked.connect(self.select_libraries)
-        group_library_layout.addWidget(button_select_libraries)
-
-        col1.addWidget(group_library)
-
-        group_tag = QFrame()
-        group_tag.setObjectName('filter_group')
-        group_tag_layout = QVBoxLayout(group_tag)
-        group_tag_layout.setContentsMargins(6, 6, 6, 6)
-        group_tag_layout.setSpacing(6)
-
-        self.segmented_tag_filter_mode = SegmentedButton(['Denylist', 'Allowlist'])
-        self.segmented_tag_filter_mode.setToolTip(WRAPPED_TOOLTIPS['TAG_FILTER_MODE'])
-        self.segmented_tag_filter_mode.button_group.buttonClicked.connect(self.on_setting_changed)
-        group_tag_layout.addWidget(self.segmented_tag_filter_mode)
-
-        button_select_tags = QPushButton('Select Tags')
-        button_select_tags.setFixedHeight(28)
-        button_select_tags.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_select_tags.clicked.connect(self.select_tags)
-        group_tag_layout.addWidget(button_select_tags)
-
-        col1.addWidget(group_tag)
-
-        self.text_log = QTextBrowser()
-        self.text_log.setOpenExternalLinks(True)
-        col1.addWidget(self.text_log, stretch=1)
-
-        col2.addWidget(self.create_header('TMDB Settings'))
-        self.entries['TMDB_API_KEY'] = self.create_labeled_entry(
-            col2,
-            'TMDB API Key',
-            placeholder='Leave Blank to Disable',
-            tooltip=WRAPPED_TOOLTIPS['TMDB_API_KEY'],
-            obfuscate=True,
-        )
-        self.entries['TMDB_LANGUAGES'] = self.create_labeled_entry(
-            col2,
-            'TMDB Language(s)',
-            placeholder='Leave Blank to Disable',
-            tooltip=WRAPPED_TOOLTIPS['TMDB_LANGUAGES'],
-        )
-
-        col2.addWidget(self.create_header('Poster Settings'))
-        self.create_checkbox(col2, 'ALWAYS_USE_TMDB', 'Always Use The Movie Database')
-        self.create_checkbox(col2, 'SEASON_OVER_SERIES', 'Prefer Season Poster Over Series')
-        self.create_checkbox(col2, 'TEXTLESS_POSTERS', 'Prefer Textless TMDB Posters')
-
-        col2.addWidget(self.create_header('Album Cover Settings'))
-        self.create_checkbox(col2, 'SEARCH_MUSICBRAINZ', 'Search MusicBrainz for Missing IDs')
-        self.create_checkbox(col2, 'ALWAYS_USE_COVERART', 'Always Use The Cover Art Archive')
-        self.create_checkbox(col2, 'RELEASE_OVER_GROUP', 'Prefer Release Cover Over Group')
-
-        col2.addWidget(self.create_header('Media Type Settings'))
-        media_layout = QGridLayout()
-        media_layout.setContentsMargins(0, 0, 0, 0)
-        media_layout.setVerticalSpacing(8)
-        media_layout.setColumnStretch(0, 1)
-        media_layout.setColumnStretch(1, 1)
-
-        media_layout.addWidget(self.create_checkbox(None, 'MOVIES', 'Display Movies'), 0, 0)
-        media_layout.addWidget(self.create_checkbox(None, 'SHOWS', 'Display Shows'), 0, 1)
-        media_layout.addWidget(self.create_checkbox(None, 'MUSIC', 'Display Music'), 1, 0)
-        media_layout.addWidget(self.create_checkbox(None, 'LIVETV', 'Display Live TV'), 1, 1)
-
-        col2.addLayout(media_layout)
-        col2.addStretch()
-
-        col3.addWidget(self.create_header('Discord Settings'))
-        self.create_checkbox(col3, 'SHOW_JELLYFIN_LOGO', 'Show Small Jellyfin Logo')
-        self.create_checkbox(col3, 'SHOW_SERVER_NAME', 'Show Jellyfin Server Name')
-        self.create_checkbox(col3, 'HIDE_MEDIA_TITLE', 'Hide Media Title from Status')
-        self.create_checkbox(col3, 'ARTIST_IN_STATUS', 'Prefer Artist in Music Status')
-        self.create_checkbox(col3, 'IMDB_EXTERNAL_LINKS', 'Prefer IMDb External Links')
-
-        col3.addWidget(self.create_header('System Settings'))
-        checkbox_startup = QCheckBox('Open Jellyfin RPC on Startup')
-        checkbox_startup.setCursor(Qt.CursorShape.PointingHandCursor)
-        checkbox_startup.setChecked(get_startup_status())
-        checkbox_startup.toggled.connect(set_startup_status)
-        col3.addWidget(checkbox_startup)
-
-        self.create_checkbox(col3, 'START_MINIMIZED', 'Start Minimized (If Connected)')
-        self.create_checkbox(col3, 'MINIMIZE_ON_CLOSE', 'Close Button Minimizes to Tray')
-
-        col3.addWidget(self.create_header('Advanced Settings'))
-
-        advanced_wrapper = QHBoxLayout()
-        advanced_wrapper.addStretch()
-
-        advanced_layout = QGridLayout()
-        advanced_layout.setHorizontalSpacing(8)
-        advanced_layout.setVerticalSpacing(8)
-        advanced_wrapper.addLayout(advanced_layout)
-
-        advanced_wrapper.addStretch()
-        col3.addLayout(advanced_wrapper)
-
-        self.advanced_vars['POLLING_RATE'] = self.create_spinbox_row(
-            advanced_layout, 0, 'Polling Rate', default_value=5
-        )
-        self.advanced_vars['POLLING_RATE'].setToolTip(WRAPPED_TOOLTIPS['POLLING_RATE'])
-
-        self.advanced_vars['SEEK_THRESHOLD'] = self.create_spinbox_row(
-            advanced_layout, 1, 'Seek Threshold', default_value=10
-        )
-        self.advanced_vars['SEEK_THRESHOLD'].setToolTip(WRAPPED_TOOLTIPS['SEEK_THRESHOLD'])
-
-        self.advanced_vars['PAUSED_TIMEOUT'] = self.create_spinbox_row(
-            advanced_layout, 2, 'Paused Timeout', default_value=300, min_value=0
-        )
-        self.advanced_vars['PAUSED_TIMEOUT'].setToolTip(WRAPPED_TOOLTIPS['PAUSED_TIMEOUT'])
-
-        label_log_level = QLabel('Console Log Level')
-        label_log_level.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        advanced_layout.addWidget(label_log_level, 3, 0)
-
-        self.checkbox_log_level = QComboBox()
-        self.checkbox_log_level.setView(QListView())
-        self.checkbox_log_level.setFixedHeight(28)
-        self.checkbox_log_level.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.checkbox_log_level.addItems(
-            ['DEBUG', 'VERBOSE', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
-        )
-        self.checkbox_log_level.currentTextChanged.connect(self.on_setting_changed)
-        advanced_layout.addWidget(self.checkbox_log_level, 3, 1, 1, 3)
-
-        button_layout = QHBoxLayout()
-        button_layout.setSpacing(10)
-        button_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        button_open_ini = QPushButton('Open INI')
-        button_open_ini.setFixedSize(100, 28)
-        button_open_ini.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_open_ini.clicked.connect(lambda: open_file(self.ini_path))
-
-        button_open_log = QPushButton('Open Log')
-        button_open_log.setFixedSize(100, 28)
-        button_open_log.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_open_log.clicked.connect(lambda: open_file(self.log_path))
-
-        button_layout.addWidget(button_open_ini)
-        button_layout.addWidget(button_open_log)
-
-        col3.addSpacing(6)
-        col3.addLayout(button_layout)
-        col3.addStretch()
-
-        main_layout.addSpacing(6)
         self.button_connect = QPushButton('Connect')
-        self.button_connect.setFixedSize(130, 28)
+        self.button_connect.setObjectName('connect')
+        self.button_connect.setFixedHeight(40)
         self.button_connect.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.button_connect.clicked.connect(self.toggle_connection)
-        main_layout.addWidget(self.button_connect, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.button_connect.clicked.connect(self.on_connect_clicked)
+        side_layout.addWidget(self.button_connect)
+
+        root_layout.addWidget(sidebar)
+        root_layout.addWidget(self.stack, stretch=1)
+        self.show_page(0)
+        self.update_status()
 
         if not QSystemTrayIcon.isSystemTrayAvailable():
             checkbox_minimize = self.checkboxes.get('MINIMIZE_ON_CLOSE')
@@ -871,39 +864,345 @@ class RPCWindow(QWidget):
                 )
 
         if sys.platform == 'darwin':
-            macos_quit_action = QAction('Quit Jellyfin RPC', self)
+            macos_quit_action = QAction('Quit JusticeRPC', self)
             macos_quit_action.setMenuRole(QAction.MenuRole.QuitRole)
             macos_quit_action.triggered.connect(self.quit_window)
             self.addAction(macos_quit_action)
 
-    def create_header(self, text: str) -> QLabel:
-        label = QLabel(text)
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        label.setStyleSheet(
-            'font-weight: bold; font-size: 15px; margin-top: 10px; margin-bottom: 4px;'
+    def create_page(
+        self,
+        title: str,
+        subtitle: str,
+        builder: Callable[[QVBoxLayout], None],
+        scrollable: bool,
+    ) -> QWidget:
+        content = QWidget()
+        content.setObjectName('page')
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(32, 28, 32, 28)
+        layout.setSpacing(14)
+
+        if subtitle:
+            label_title = QLabel(title)
+            label_title.setObjectName('page_title')
+            layout.addWidget(label_title)
+            label_subtitle = QLabel(subtitle)
+            label_subtitle.setObjectName('page_subtitle')
+            layout.addWidget(label_subtitle)
+            layout.addSpacing(4)
+
+        builder(layout)
+        if not scrollable:
+            return content
+
+        layout.addStretch()
+        scroll_area = QScrollArea()
+        scroll_area.setObjectName('page_scroll')
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_area.setWidget(content)
+        return scroll_area
+
+    def create_card(
+        self,
+        layout: QVBoxLayout,
+        title: str,
+        description: str = '',
+        stretch: int = 0,
+        badge: str = '',
+    ) -> QVBoxLayout:
+        card = QFrame()
+        card.setObjectName('card')
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setSpacing(4)
+
+        title_layout = QHBoxLayout()
+        title_layout.setSpacing(8)
+        label_title = QLabel(title)
+        label_title.setObjectName('card_title')
+        title_layout.addWidget(label_title)
+        if badge:
+            label_badge = QLabel(badge)
+            label_badge.setObjectName('badge')
+            title_layout.addWidget(label_badge)
+        title_layout.addStretch()
+        card_layout.addLayout(title_layout)
+        if description:
+            label_desc = QLabel(description)
+            label_desc.setObjectName('card_desc')
+            label_desc.setWordWrap(True)
+            card_layout.addWidget(label_desc)
+        card_layout.addSpacing(6)
+
+        layout.addWidget(card, stretch=stretch)
+        return card_layout
+
+    def build_home_page(self, layout: QVBoxLayout) -> None:
+        layout.addWidget(BannerImage(self.banner_path))
+        card = self.create_card(
+            layout,
+            'Jellyfin Server',
+            'Leave the API key and username blank to sign in with Quick Connect.',
         )
-        return label
+        self.entries['JELLYFIN_HOST'] = self.create_labeled_entry(
+            card,
+            'Jellyfin Host',
+            placeholder='https://jellyfin.example.com',
+            tooltip=WRAPPED_TOOLTIPS['JELLYFIN_HOST'],
+        )
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        self.entries['JELLYFIN_API_KEY'] = self.create_labeled_entry(
+            row,
+            'API Key',
+            placeholder='Leave Blank for Quick Connect',
+            tooltip=WRAPPED_TOOLTIPS['JELLYFIN_API_KEY'],
+            obfuscate=True,
+        )
+        self.entries['JELLYFIN_USERNAME'] = self.create_labeled_entry(
+            row,
+            'Username',
+            placeholder='Leave Blank for Quick Connect',
+            tooltip=WRAPPED_TOOLTIPS['JELLYFIN_USERNAME'],
+        )
+        card.addSpacing(6)
+        card.addLayout(row)
+
+        console = self.create_card(layout, 'Console', stretch=1)
+        self.text_log = QTextBrowser()
+        self.text_log.setOpenExternalLinks(True)
+        console.addWidget(self.text_log, stretch=1)
+
+    def build_discord_page(self, layout: QVBoxLayout) -> None:
+        card = self.create_card(layout, 'Activity')
+        self.create_checkbox(card, 'SHOW_CLIENT_NAME', 'Show Client Name', badge='NEW')
+        self.create_checkbox(card, 'SHOW_SERVER_NAME', 'Show Server Name')
+        self.create_checkbox(card, 'HIDE_MEDIA_TITLE', 'Hide Media Title')
+        self.create_checkbox(card, 'ARTIST_IN_STATUS', 'Prefer Artist in Music Status')
+        self.create_checkbox(card, 'SHOW_JELLYFIN_LOGO', 'Show Small Jellyfin Logo')
+        self.create_checkbox(card, 'IMDB_EXTERNAL_LINKS', 'Prefer IMDb External Links')
+
+        card = self.create_card(
+            layout,
+            'Review Buttons',
+            badge='NEW',
+            description='Pick up to 2 sites. Each button opens the page of the movie or show '
+            'you are watching (found via Wikidata), or a search if the page is unknown. '
+            "Discord doesn't show you your own buttons: only other users can see them.",
+        )
+        self.review_switches: dict[str, ToggleSwitch] = {}
+        for site, (name, description) in REVIEW_SITES.items():
+            row_review = SettingRow(name, description)
+            row_review.switch.clicked.connect(self.on_review_changed)
+            card.addWidget(row_review)
+            self.review_switches[site] = row_review.switch
+
+        card = self.create_card(
+            layout, 'Media Types', 'Choose which media types are shown on Discord.'
+        )
+        media_layout = QGridLayout()
+        media_layout.setContentsMargins(0, 0, 0, 0)
+        media_layout.setHorizontalSpacing(8)
+        media_layout.setVerticalSpacing(0)
+        media_layout.addWidget(self.create_checkbox(None, 'MOVIES', 'Movies'), 0, 0)
+        media_layout.addWidget(self.create_checkbox(None, 'SHOWS', 'Shows'), 0, 1)
+        media_layout.addWidget(self.create_checkbox(None, 'MUSIC', 'Music'), 1, 0)
+        media_layout.addWidget(self.create_checkbox(None, 'LIVETV', 'Live TV'), 1, 1)
+        card.addLayout(media_layout)
+
+    def build_artwork_page(self, layout: QVBoxLayout) -> None:
+        card = self.create_card(layout, 'Custom Posters')
+        row_custom = SettingRow('Use Custom Posters', TOOLTIPS['CUSTOM_POSTER_URL'], badge='NEW')
+        row_custom.switch.clicked.connect(self.on_custom_poster_toggled)
+        self.switch_custom_poster = row_custom.switch
+        card.addWidget(row_custom)
+
+        self.entry_custom_poster = QLineEdit()
+        self.entry_custom_poster.setFixedHeight(34)
+        self.entry_custom_poster.setPlaceholderText(DEFAULT_POSTER_URL)
+        self.entry_custom_poster.setToolTip('URL template. {imdb_id} is replaced by the IMDb ID.')
+        self.entry_custom_poster.editingFinished.connect(self.on_custom_poster_edited)
+        wrapper = QHBoxLayout()
+        wrapper.setContentsMargins(12, 0, 12, 4)
+        wrapper.addWidget(self.entry_custom_poster)
+        card.addLayout(wrapper)
+
+        card = self.create_card(
+            layout, 'TMDB', 'Optional. Used for posters when Jellyfin artwork is not reachable.'
+        )
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        self.entries['TMDB_API_KEY'] = self.create_labeled_entry(
+            row,
+            'TMDB API Key',
+            placeholder='Leave Blank to Disable',
+            tooltip=WRAPPED_TOOLTIPS['TMDB_API_KEY'],
+            obfuscate=True,
+        )
+        self.entries['TMDB_LANGUAGES'] = self.create_labeled_entry(
+            row,
+            'TMDB Language(s)',
+            placeholder='e.g., en, fr',
+            tooltip=WRAPPED_TOOLTIPS['TMDB_LANGUAGES'],
+        )
+        card.addLayout(row)
+
+        card = self.create_card(layout, 'Posters')
+        self.create_checkbox(card, 'ALWAYS_USE_TMDB', 'Always Use TMDB')
+        self.create_checkbox(card, 'SEASON_OVER_SERIES', 'Prefer Season Posters')
+        self.create_checkbox(card, 'TEXTLESS_POSTERS', 'Prefer Textless Posters')
+
+        card = self.create_card(layout, 'Album Covers')
+        self.create_checkbox(card, 'SEARCH_MUSICBRAINZ', 'Search MusicBrainz')
+        self.create_checkbox(card, 'ALWAYS_USE_COVERART', 'Always Use Cover Art Archive')
+        self.create_checkbox(card, 'RELEASE_OVER_GROUP', 'Prefer Release Covers')
+
+    def build_filter_page(self, layout: QVBoxLayout) -> None:
+        card = self.create_card(layout, 'Libraries', TOOLTIPS['LIBRARY_FILTER_MODE'])
+        self.segmented_filter_mode = SegmentedButton(['Denylist', 'Allowlist'])
+        self.segmented_filter_mode.button_group.buttonClicked.connect(self.on_setting_changed)
+        button_select_libraries = QPushButton('Select Libraries')
+        button_select_libraries.setObjectName('secondary')
+        button_select_libraries.setFixedHeight(32)
+        button_select_libraries.setCursor(Qt.CursorShape.PointingHandCursor)
+        button_select_libraries.clicked.connect(self.select_libraries)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addWidget(self.segmented_filter_mode, stretch=1)
+        row.addWidget(button_select_libraries, stretch=1)
+        card.addLayout(row)
+
+        card = self.create_card(layout, 'Tags', TOOLTIPS['TAG_FILTER_MODE'])
+        self.segmented_tag_filter_mode = SegmentedButton(['Denylist', 'Allowlist'])
+        self.segmented_tag_filter_mode.button_group.buttonClicked.connect(self.on_setting_changed)
+        button_select_tags = QPushButton('Select Tags')
+        button_select_tags.setObjectName('secondary')
+        button_select_tags.setFixedHeight(32)
+        button_select_tags.setCursor(Qt.CursorShape.PointingHandCursor)
+        button_select_tags.clicked.connect(self.select_tags)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addWidget(self.segmented_tag_filter_mode, stretch=1)
+        row.addWidget(button_select_tags, stretch=1)
+        card.addLayout(row)
+
+    def build_settings_page(self, layout: QVBoxLayout) -> None:
+        card = self.create_card(layout, 'System')
+        row_startup = SettingRow('Open on Startup', 'Launches JusticeRPC when you log in.')
+        row_startup.switch.setChecked(get_startup_status())
+        row_startup.switch.toggled.connect(set_startup_status)
+        card.addWidget(row_startup)
+        self.create_checkbox(card, 'START_MINIMIZED', 'Start Minimized')
+        self.create_checkbox(card, 'MINIMIZE_ON_CLOSE', 'Close Button Minimizes to Tray')
+
+        card = self.create_card(layout, 'Advanced')
+        advanced_layout = QGridLayout()
+        advanced_layout.setHorizontalSpacing(8)
+        advanced_layout.setVerticalSpacing(10)
+        advanced_layout.setColumnStretch(4, 1)
+        card.addLayout(advanced_layout)
+
+        self.advanced_vars['POLLING_RATE'] = self.create_spinbox_row(
+            advanced_layout, 0, 'Polling Rate', default_value=5
+        )
+        self.advanced_vars['POLLING_RATE'].setToolTip(WRAPPED_TOOLTIPS['POLLING_RATE'])
+        self.advanced_vars['SEEK_THRESHOLD'] = self.create_spinbox_row(
+            advanced_layout, 1, 'Seek Threshold', default_value=10
+        )
+        self.advanced_vars['SEEK_THRESHOLD'].setToolTip(WRAPPED_TOOLTIPS['SEEK_THRESHOLD'])
+        self.advanced_vars['PAUSED_TIMEOUT'] = self.create_spinbox_row(
+            advanced_layout, 2, 'Paused Timeout', default_value=300, min_value=0
+        )
+        self.advanced_vars['PAUSED_TIMEOUT'].setToolTip(WRAPPED_TOOLTIPS['PAUSED_TIMEOUT'])
+
+        label_log_level = QLabel('Console Log Level')
+        advanced_layout.addWidget(label_log_level, 3, 0, Qt.AlignmentFlag.AlignRight)
+        self.checkbox_log_level = QComboBox()
+        self.checkbox_log_level.setView(QListView())
+        self.checkbox_log_level.setFixedHeight(32)
+        self.checkbox_log_level.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.checkbox_log_level.addItems(
+            ['DEBUG', 'VERBOSE', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
+        )
+        self.checkbox_log_level.currentTextChanged.connect(self.on_setting_changed)
+        advanced_layout.addWidget(self.checkbox_log_level, 3, 1, 1, 3)
+
+        card = self.create_card(layout, 'Files', 'Open the configuration or log file.')
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        for text, path in (('Open INI', self.ini_path), ('Open Log', self.log_path)):
+            button_open = QPushButton(text)
+            button_open.setObjectName('secondary')
+            button_open.setFixedSize(120, 32)
+            button_open.setCursor(Qt.CursorShape.PointingHandCursor)
+            button_open.clicked.connect(lambda _=False, p=path: open_file(p))
+            row.addWidget(button_open)
+        row.addStretch()
+        card.addLayout(row)
+
+    def on_connect_clicked(self) -> None:
+        self.toggle_connection()
+        if self.is_connected:
+            self.show_page(0)
+
+    def show_page(self, index: int) -> None:
+        self.stack.setCurrentIndex(index)
+        button_nav = self.nav_group.button(index)
+        if button_nav is not None:
+            button_nav.setChecked(True)
+
+    def update_status(self) -> None:
+        if self.is_connected:
+            self.label_status.setText('●  Connected')
+            self.label_status.setStyleSheet(f'color: {THEME["green"]};')
+            self.button_connect.setText('Disconnect')
+        else:
+            self.label_status.setText('●  Disconnected')
+            self.label_status.setStyleSheet(f'color: {THEME["muted"]};')
+            self.button_connect.setText('Connect')
+
+    def on_review_changed(self) -> None:
+        self.limit_review_buttons()
+        self.on_setting_changed()
+
+    def limit_review_buttons(self) -> None:
+        is_full = sum(switch.isChecked() for switch in self.review_switches.values()) >= 2
+        for switch in self.review_switches.values():
+            switch.setEnabled(switch.isChecked() or not is_full)
+
+    def on_custom_poster_toggled(self) -> None:
+        is_enabled = self.switch_custom_poster.isChecked()
+        if is_enabled and not self.entry_custom_poster.text().strip():
+            self.entry_custom_poster.setText(DEFAULT_POSTER_URL)
+        self.entry_custom_poster.setEnabled(is_enabled)
+        self.on_setting_changed()
+
+    def on_custom_poster_edited(self) -> None:
+        if self.entry_custom_poster.isModified():
+            self.entry_custom_poster.setModified(False)
+            self.on_setting_changed()
 
     def create_labeled_entry(
         self,
-        layout: QVBoxLayout,
+        layout: QBoxLayout,
         label_text: str,
         placeholder: str = '',
         tooltip: str = '',
         obfuscate: bool = False,
     ) -> LabeledEntry:
         container = QVBoxLayout()
-        container.setSpacing(2)
+        container.setSpacing(4)
         container.setContentsMargins(0, 0, 0, 0)
 
         label = QLabel(label_text)
-        label.setStyleSheet('margin-top: -4px;')
+        label.setObjectName('field_label')
         if tooltip:
             label.setToolTip(tooltip)
         container.addWidget(label)
 
         entry = QLineEdit()
-        entry.setFixedHeight(28)
+        entry.setFixedHeight(34)
         entry.setPlaceholderText(placeholder)
         if obfuscate:
             entry.setEchoMode(QLineEdit.EchoMode.Password)
@@ -914,16 +1213,15 @@ class RPCWindow(QWidget):
         layout.addLayout(container)
         return LabeledEntry(entry, obfuscate)
 
-    def create_checkbox(self, layout: QVBoxLayout | None, key: str, text: str) -> QCheckBox:
-        checkbox = QCheckBox(text)
-        checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
-        if key in WRAPPED_TOOLTIPS:
-            checkbox.setToolTip(WRAPPED_TOOLTIPS[key])
-        checkbox.clicked.connect(self.on_setting_changed)
+    def create_checkbox(
+        self, layout: QVBoxLayout | None, key: str, text: str, badge: str = ''
+    ) -> SettingRow:
+        row = SettingRow(text, TOOLTIPS.get(key, ''), badge)
+        row.switch.clicked.connect(self.on_setting_changed)
         if layout is not None:
-            layout.addWidget(checkbox)
-        self.checkboxes[key] = checkbox
-        return checkbox
+            layout.addWidget(row)
+        self.checkboxes[key] = row.switch
+        return row
 
     def create_spinbox_row(
         self,
@@ -1005,6 +1303,7 @@ class RPCWindow(QWidget):
         self.checkboxes['LIVETV'].setChecked('LiveTV' in media_types)
 
         checkbox_vars = [
+            ('SHOW_CLIENT_NAME', False),
             ('SHOW_SERVER_NAME', False),
             ('SHOW_JELLYFIN_LOGO', True),
             ('HIDE_MEDIA_TITLE', False),
@@ -1041,6 +1340,19 @@ class RPCWindow(QWidget):
         log_level = self.config.get('LOG_LEVEL', 'INFO').upper()
         self.checkbox_log_level.setCurrentText(log_level)
 
+        custom_poster_url = self.config.get('CUSTOM_POSTER_URL', '').strip()
+        self.switch_custom_poster.setChecked(bool(custom_poster_url))
+        self.entry_custom_poster.setText(custom_poster_url or DEFAULT_POSTER_URL)
+        self.entry_custom_poster.setEnabled(bool(custom_poster_url))
+
+        review_sites = {
+            site.lower().replace(' ', '')
+            for site in parse_delimited_list(self.config, 'REVIEW_BUTTONS')
+        }
+        for site, switch in self.review_switches.items():
+            switch.setChecked(site in review_sites)
+        self.limit_review_buttons()
+
     def save_config(self) -> None:
         config_parser = ConfigParser()
         config_parser.read(self.ini_path, encoding='utf-8')
@@ -1068,6 +1380,13 @@ class RPCWindow(QWidget):
             'DEFAULT', 'PAUSED_TIMEOUT', self.advanced_vars['PAUSED_TIMEOUT'].text().rstrip('s')
         )
         config_parser.set('DEFAULT', 'LOG_LEVEL', self.checkbox_log_level.currentText())
+
+        custom_poster_url = ''
+        if self.switch_custom_poster.isChecked():
+            custom_poster_url = self.entry_custom_poster.text().strip()
+        config_parser.set('DEFAULT', 'CUSTOM_POSTER_URL', custom_poster_url)
+        review_sites = [site for site, switch in self.review_switches.items() if switch.isChecked()]
+        config_parser.set('DEFAULT', 'REVIEW_BUTTONS', ', '.join(review_sites))
 
         type_mapping = {'MOVIES': 'Movies', 'SHOWS': 'Shows', 'MUSIC': 'Music', 'LIVETV': 'LiveTV'}
         media_types = [
@@ -1142,6 +1461,7 @@ class RPCWindow(QWidget):
         self.save_config()
         if self.is_connected:
             self.toggle_connection()
+            self.toggle_connection()
 
         if self.sender() == self.checkbox_log_level:
             gui_logger.setLevel(
@@ -1157,7 +1477,6 @@ class RPCWindow(QWidget):
                 entry_data.widget.setEnabled(False)
                 if entry_data.obfuscate:
                     entry_data.widget.setEchoMode(QLineEdit.EchoMode.Password)
-            self.button_connect.setText('Disconnect')
             if self.tray_icon is not None and self.action_connect is not None:
                 self.action_connect.setText('Disconnect')
                 self.tray_icon.setIcon(self.icon_active)
@@ -1169,11 +1488,11 @@ class RPCWindow(QWidget):
                 entry_data.widget.setEnabled(True)
                 if entry_data.obfuscate:
                     entry_data.widget.setEchoMode(QLineEdit.EchoMode.Normal)
-            self.button_connect.setText('Connect')
             if self.tray_icon is not None and self.action_connect is not None:
                 self.action_connect.setText('Connect')
                 self.tray_icon.setIcon(self.icon_bundle)
             self.is_connected = False
+        self.update_status()
 
     def setup_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -1187,7 +1506,7 @@ class RPCWindow(QWidget):
 
         self.tray_menu = QMenu(self)
         self.tray_icon = QSystemTrayIcon(tray_icon, self)
-        self.tray_icon.setToolTip('Jellyfin RPC')
+        self.tray_icon.setToolTip('JusticeRPC')
 
         action_text = 'Disconnect' if self.is_connected else 'Connect'
         self.action_connect = self.tray_menu.addAction(action_text)
@@ -1201,7 +1520,7 @@ class RPCWindow(QWidget):
         self.sync_tray_text()
 
         self.tray_menu.addSeparator()
-        action_quit = self.tray_menu.addAction('Quit Jellyfin RPC')
+        action_quit = self.tray_menu.addAction('Quit JusticeRPC')
         action_quit.triggered.connect(self.quit_window)
 
         if sys.platform != 'darwin':
@@ -1226,7 +1545,7 @@ class RPCWindow(QWidget):
     def show_update_banner(self, version_tag: str) -> None:
         releases_url = 'https://github.com/kennethsible/jellyfin-rpc/releases'
         html_content = f'Update Available ({__version__} &rarr; {version_tag})'
-        html_link = f'<a href="{releases_url}" style="color: #3DAEE9; text-decoration: none;">{html_content}</a>'
+        html_link = f'<a href="{releases_url}" style="color: #E8B04A; text-decoration: none;">{html_content}</a>'
         self.label_update.setText(html_link)
         self.label_update.show()
 
@@ -1234,7 +1553,7 @@ class RPCWindow(QWidget):
         color_map = {
             'DEBUG': '#95A5A6',
             'VERBOSE': '#9B59B6',
-            'INFO': '#3DAEE9',
+            'INFO': '#E8B04A',
             'WARNING': '#F67400',
             'ERROR': '#DA4453',
             'CRITICAL': '#DA4453',
@@ -1245,7 +1564,7 @@ class RPCWindow(QWidget):
                 message = html.escape(record.getMessage())
                 message = re.sub(
                     r'(https?://\S+)',
-                    r'<a href="\1" style="color:#1f6aa5; text-decoration:none;">\1</a>',
+                    r'<a href="\1" style="color:#F3C66A; text-decoration:none;">\1</a>',
                     message,
                 )
                 html_str = f'<font color="{color_map.get(record.levelname, "#ffffff")}">{record.levelname}</font>: {message}'
@@ -1360,21 +1679,21 @@ class RPCApplication(QApplication):
 def apply_theme(app: QApplication, bundle_dir: str) -> None:
     app.setStyle('Fusion')
     palette = QPalette()
-    background_color = QColor(36, 36, 36)
-    text_color = QColor(220, 228, 232)
+    background_color = QColor(THEME['bg'])
+    text_color = QColor(THEME['text'])
 
     palette.setColor(QPalette.ColorRole.Window, background_color)
     palette.setColor(QPalette.ColorRole.WindowText, text_color)
-    palette.setColor(QPalette.ColorRole.Base, QColor(43, 43, 43))
+    palette.setColor(QPalette.ColorRole.Base, QColor(THEME['input']))
     palette.setColor(QPalette.ColorRole.AlternateBase, background_color)
-    palette.setColor(QPalette.ColorRole.ToolTipBase, background_color)
+    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(THEME['card']))
     palette.setColor(QPalette.ColorRole.ToolTipText, text_color)
     palette.setColor(QPalette.ColorRole.Text, text_color)
-    palette.setColor(QPalette.ColorRole.Button, QColor(52, 54, 56))
+    palette.setColor(QPalette.ColorRole.Button, QColor(THEME['input']))
     palette.setColor(QPalette.ColorRole.ButtonText, text_color)
-    palette.setColor(QPalette.ColorRole.Link, QColor(31, 106, 165))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor(31, 106, 165))
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorRole.Link, QColor(THEME['gold']))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor(THEME['gold']))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(THEME['on_gold']))
     app.setPalette(palette)
 
     assets_dir = os.path.join(bundle_dir, 'images', 'assets')
@@ -1383,32 +1702,122 @@ def apply_theme(app: QApplication, bundle_dir: str) -> None:
     chevron = os.path.join(assets_dir, 'chevron.svg').replace('\\', '/')
     chevron_disabled = os.path.join(assets_dir, 'chevron_disabled.svg').replace('\\', '/')
 
-    static_css = """
+    css = """
         QWidget {
             font-size: 13px;
+            color: @text;
+        }
+        QToolTip {
+            background-color: @card;
+            color: @text;
+            border: 1px solid @border;
+            padding: 6px;
+        }
+        QFrame#sidebar {
+            background-color: @sidebar;
+            border-right: 1px solid @line;
+        }
+        QLabel#app_title {
+            color: @gold;
+            font-family: 'Perpetua Titling MT', Georgia, serif;
+            font-size: 25px;
+            font-weight: bold;
+        }
+        QLabel#app_subtitle,
+        QLabel#page_subtitle,
+        QLabel#card_desc {
+            color: @muted;
+        }
+        QLabel#update {
+            font-weight: bold;
+        }
+        QLabel#status {
+            font-weight: bold;
+            padding-left: 6px;
+        }
+        QPushButton#nav {
+            background-color: transparent;
+            color: @nav;
+            text-align: left;
+            padding: 0px 14px;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 600;
+        }
+        QPushButton#nav:hover {
+            background-color: @hover;
+            color: @text;
+        }
+        QPushButton#nav:checked {
+            background-color: @selected;
+            color: @gold;
+        }
+        QWidget#page,
+        QScrollArea#page_scroll {
+            background-color: @bg;
+            border: none;
+        }
+        QLabel#page_title {
+            font-size: 24px;
+            font-weight: bold;
+        }
+        QFrame#card {
+            background-color: @card;
+            border: 1px solid @line;
+            border-radius: 12px;
+        }
+        QLabel#card_title {
+            font-size: 15px;
+            font-weight: bold;
+        }
+        QLabel#field_label {
+            color: @muted;
+            font-weight: 600;
+        }
+        QFrame#setting_row {
+            background-color: transparent;
+            border-radius: 8px;
+        }
+        QFrame#setting_row:hover {
+            background-color: @hover;
+        }
+        QLabel#row_title {
+            font-weight: 600;
+        }
+        QLabel#row_desc {
+            color: @muted;
+            font-size: 12px;
+        }
+        QLabel#badge {
+            background-color: @gold;
+            color: @on_gold;
+            border-radius: 6px;
+            padding: 1px 6px;
+            font-size: 10px;
+            font-weight: bold;
         }
         QLineEdit,
         QComboBox {
-            background-color: #343638;
-            border: 1px solid #565b5e;
-            border-radius: 4px;
-            padding: 4px 8px;
-            color: #dce4e8;
+            background-color: @input;
+            border: 1px solid @border;
+            border-radius: 8px;
+            padding: 4px 10px;
+            color: @text;
+            selection-background-color: @gold;
+            selection-color: @on_gold;
+        }
+        QLineEdit:focus,
+        QComboBox:hover {
+            border-color: @gold;
         }
         QLineEdit:disabled,
         QComboBox:disabled {
-            background-color: #2a2d2e;
-            color: #7a8489;
-            border-color: #3e4244;
+            background-color: @disabled;
+            color: @dim;
+            border-color: @line;
         }
         QComboBox {
             padding-right: 24px;
-        }
-        QComboBox:hover {
-            border-color: #3daee9;
-        }
-        QComboBox:on {
-            border-color: #1f6aa5;
         }
         QComboBox::drop-down {
             subcontrol-origin: padding;
@@ -1418,128 +1827,136 @@ def apply_theme(app: QApplication, bundle_dir: str) -> None:
             background: transparent;
         }
         QComboBoxPrivateContainer {
-            background-color: #2b2b2b;
-            border: 1px solid #565b5e;
+            background-color: @input;
+            border: 1px solid @border;
         }
         QComboBox QAbstractItemView {
             background-color: transparent;
             border: none;
-            color: #dce4e8;
+            color: @text;
             outline: 0px;
         }
         QComboBox QAbstractItemView::item {
-            min-height: 24px;
-            padding-left: 6px;
-            padding-right: 6px;
+            min-height: 26px;
+            padding-left: 8px;
+            padding-right: 8px;
         }
         QComboBox QAbstractItemView::item:hover,
         QComboBox QAbstractItemView::item:selected {
-            background-color: #1f6aa5;
-            color: #ffffff;
+            background-color: @gold;
+            color: @on_gold;
         }
         QPushButton {
-            background-color: #1f6aa5;
-            border-radius: 4px;
-            padding: 6px 12px;
-            color: white;
+            background-color: @gold;
+            color: @on_gold;
+            border: none;
+            border-radius: 8px;
+            padding: 6px 14px;
             font-weight: bold;
         }
         QPushButton:hover {
-            background-color: #144870;
+            background-color: @gold_light;
+        }
+        QPushButton:pressed {
+            background-color: @gold_dark;
         }
         QPushButton:disabled {
-            background-color: #2a2d2e;
-            color: #7a8489;
+            background-color: @disabled;
+            color: @dim;
+        }
+        QPushButton#connect {
+            font-size: 14px;
+        }
+        QPushButton#secondary,
+        QPushButton#spin_button {
+            background-color: @input;
+            color: @text;
+            border: 1px solid @border;
+        }
+        QPushButton#secondary:hover,
+        QPushButton#spin_button:hover {
+            background-color: @hover;
+            border-color: @gold;
         }
         QPushButton#spin_button {
             padding: 0px;
             font-size: 15px;
-            font-weight: bold;
         }
         SegmentedButton QPushButton {
-            background-color: #2b2b2b;
-            border: 1px solid #565b5e;
-            color: #a2a8ab;
+            background-color: @input;
+            border: 1px solid @border;
+            color: @muted;
             font-weight: normal;
             padding: 4px 0px;
         }
         SegmentedButton QPushButton:hover:!checked {
-            background-color: #343638;
-            color: #ffffff;
+            background-color: @hover;
+            color: @text;
         }
         SegmentedButton QPushButton:checked {
-            background-color: #1f6aa5;
-            border: 1px solid #1f6aa5;
-            color: #ffffff;
+            background-color: @gold;
+            border: 1px solid @gold;
+            color: @on_gold;
             font-weight: bold;
         }
         QCheckBox {
-            spacing: 7px;
-            color: #dce4e8;
-        }
-        QCheckBox:hover {
-            color: #ffffff;
-        }
-        QCheckBox:disabled {
-            color: #565b5e;
+            spacing: 8px;
         }
         QCheckBox::indicator {
-            width: 20px;
-            height: 20px;
-            border-radius: 4px;
-            border: 2px solid #565b5e;
-            background-color: #343638;
+            width: 18px;
+            height: 18px;
+            border-radius: 5px;
+            border: 2px solid @border;
+            background-color: @input;
         }
         QCheckBox::indicator:hover {
-            border-color: #3daee9;
-        }
-        QCheckBox::indicator:disabled {
-            border-color: #3e4244;
-            background-color: #242424;
+            border-color: @gold;
         }
         QTextBrowser {
-            background-color: #2b2b2b;
-            border-radius: 4px;
-            border: 1px solid #565b5e;
-            padding: 6px;
+            background-color: @console;
+            border: 1px solid @line;
+            border-radius: 8px;
+            padding: 8px;
+            font-family: Consolas, 'Cascadia Mono', monospace;
+            font-size: 12px;
+        }
+        QScrollArea {
+            border: none;
         }
         QScrollBar:vertical {
-            background: #242424;
-            width: 12px;
+            background: transparent;
+            width: 10px;
             margin: 0px;
         }
         QScrollBar::handle:vertical {
-            background: #565b5e;
-            min-height: 20px;
-            border-radius: 6px;
+            background: @border;
+            min-height: 24px;
+            border-radius: 5px;
             margin: 2px;
         }
-        QScrollBar::add-line:vertical,
-        QScrollBar::sub-line:vertical {
-            height: 0px;
+        QScrollBar::handle:vertical:hover {
+            background: @gold_dark;
         }
-        QFrame#filter_group {
-            background-color: #2b2b2b;
-            border: 1px solid #3e4244;
-            border-radius: 6px;
-            padding: 4px;
+        QScrollBar::add-line:vertical,
+        QScrollBar::sub-line:vertical,
+        QScrollBar::add-page:vertical,
+        QScrollBar::sub-page:vertical {
+            height: 0px;
+            background: transparent;
         }
     """
+    for name in sorted(THEME, key=len, reverse=True):
+        css = css.replace(f'@{name}', THEME[name])
 
     dynamic_css = f"""
         QCheckBox::indicator:checked {{
-            background-color: #1f6aa5;
-            border: 2px solid #1f6aa5;
-            image: url("{checkmark}");
-        }}
-        QCheckBox::indicator:checked:hover {{
-            background-color: #2980b9;
-            border-color: #2980b9;
+            background-color: {THEME['gold']};
+            border-color: {THEME['gold']};
             image: url("{checkmark}");
         }}
         QCheckBox::indicator:checked:disabled {{
-            background-color: #2c3e50;
-            border-color: #2c3e50;
+            background-color: {THEME['disabled']};
+            border-color: {THEME['disabled']};
             image: url("{checkmark_disabled}");
         }}
         QComboBox::down-arrow {{
@@ -1556,7 +1973,7 @@ def apply_theme(app: QApplication, bundle_dir: str) -> None:
         }}
     """
 
-    app.setStyleSheet(static_css + dynamic_css)
+    app.setStyleSheet(css + dynamic_css)
 
 
 def main() -> None:

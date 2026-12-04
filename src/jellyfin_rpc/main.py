@@ -22,7 +22,7 @@ from ipaddress import ip_address
 from json.decoder import JSONDecodeError
 from logging import LogRecord, handlers
 from typing import Any, cast
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote, quote_plus, urlparse
 
 import aiohttp
 import certifi
@@ -790,7 +790,22 @@ def resolve_movie_provider_urls(
     return None, None
 
 
-REVIEW_SITES = ('imdb', 'rottentomatoes', 'letterboxd')
+REVIEW_LABELS = {
+    'imdb': 'IMDb',
+    'tmdb': 'TMDB',
+    'letterboxd': 'Letterboxd',
+    'rottentomatoes': 'Rotten Tomatoes',
+    'metacritic': 'Metacritic',
+    'trakt': 'Trakt',
+}
+REVIEW_SITES = tuple(REVIEW_LABELS)
+
+# Wikidata properties holding each review site's page ID for a movie or show
+WIKIDATA_REVIEW_PROPS = {
+    'rottentomatoes': 'P1258',
+    'metacritic': 'P1712',
+    'trakt': 'P8013',
+}
 
 
 def get_client_label(session_dict: dict[str, Any]) -> str | None:
@@ -812,25 +827,99 @@ async def get_custom_poster(session: ClientSession, url_template: str, imdb_id: 
     return None
 
 
-def build_review_buttons(
-    review_sites: list[str], media_type: str, title: str | None, imdb_id: str | None
+async def get_review_ids(session: ClientSession, imdb_id: str) -> dict[str, str]:
+    if not re.fullmatch(r'tt\d+', imdb_id):
+        return {}
+    optionals = ' '.join(
+        f'OPTIONAL {{ ?item wdt:{prop} ?{name} }}' for name, prop in WIKIDATA_REVIEW_PROPS.items()
+    )
+    query = f'SELECT * WHERE {{ ?item wdt:P345 "{imdb_id}" . {optionals} }} LIMIT 1'
+    headers = {'User-Agent': USER_AGENT, 'Accept': 'application/sparql-results+json'}
+    try:
+        async with session.get(
+            'https://query.wikidata.org/sparql', headers=headers, params={'query': query}
+        ) as response:
+            if response.status == 429:
+                logger.warning('Wikidata Rate Limit Exceeded (HTTP 429)')
+                return {}
+            response.raise_for_status()
+            data = await response.json(content_type=None)
+            bindings = data['results']['bindings']
+            if not bindings:
+                logger.log(15, f'No Review Pages Found on Wikidata ({imdb_id})')
+                return {}
+            review_ids = {
+                name: str(value['value'])
+                for name, value in bindings[0].items()
+                if name in WIKIDATA_REVIEW_PROPS
+            }
+            logger.log(15, f'Review Pages Found on Wikidata: {", ".join(review_ids) or "None"}')
+            return review_ids
+    except aiohttp.ClientResponseError as e:
+        logger.error(f'Wikidata HTTP Error ({e.status}: {e.message})')
+    except (aiohttp.ClientError, TimeoutError) as e:
+        logger.error(f'Wikidata Network Error ({type(e).__name__})')
+        logger.debug(type(e).__name__, exc_info=True)
+    except (ValueError, KeyError, IndexError, TypeError) as e:
+        logger.error(f'Wikidata Parsing Error ({type(e).__name__})')
+        logger.debug(type(e).__name__, exc_info=True)
+    return {}
+
+
+def get_review_url(
+    site: str,
+    is_movie: bool,
+    title: str | None,
+    imdb_id: str | None,
+    tmdb_id: str | None,
+    review_ids: dict[str, str],
+) -> str | None:
+    query = quote_plus(title) if title else None
+    match site:
+        case 'imdb':
+            return f'https://www.imdb.com/title/{imdb_id}/' if imdb_id else None
+        case 'tmdb':
+            tmdb_type = 'movie' if is_movie else 'tv'
+            return f'https://www.themoviedb.org/{tmdb_type}/{tmdb_id}' if tmdb_id else None
+        case 'letterboxd':
+            return f'https://letterboxd.com/imdb/{imdb_id}/' if imdb_id and is_movie else None
+        case 'rottentomatoes':
+            if page_id := review_ids.get('rottentomatoes'):
+                return f'https://www.rottentomatoes.com/{page_id}'
+            return f'https://www.rottentomatoes.com/search?search={query}' if query else None
+        case 'metacritic':
+            if page_id := review_ids.get('metacritic'):
+                return f'https://www.metacritic.com/{page_id}/'
+            return f'https://www.metacritic.com/search/{quote(title)}/' if title else None
+        case 'trakt':
+            if page_id := review_ids.get('trakt'):
+                return f'https://trakt.tv/{page_id}'
+            return f'https://trakt.tv/search?query={query}' if query else None
+    return None
+
+
+async def build_review_buttons(
+    session: ClientSession,
+    review_sites: list[str],
+    media_type: str,
+    title: str | None,
+    imdb_id: str | None,
+    tmdb_id: str | None,
 ) -> list[dict[str, str]]:
-    buttons: list[dict[str, str]] = []
     if media_type not in ('Movie', 'Episode'):
-        return buttons
+        return []
+    is_movie = media_type == 'Movie'
+    review_ids: dict[str, str] = {}
+    needs_wikidata = any(site not in ('imdb', 'tmdb', 'letterboxd') for site in review_sites)
+    if imdb_id and needs_wikidata:
+        review_ids = await get_review_ids(session, imdb_id)
+
+    buttons: list[dict[str, str]] = []
     for site in review_sites:
         if len(buttons) >= 2:
             break
-        if site == 'imdb' and imdb_id:
-            buttons.append({'label': 'IMDb', 'url': f'https://www.imdb.com/title/{imdb_id}/'})
-        elif site == 'rottentomatoes' and title:
-            search_url = f'https://www.rottentomatoes.com/search?search={quote_plus(title)}'
-            buttons.append({'label': 'Rotten Tomatoes', 'url': search_url})
-        elif site == 'letterboxd' and imdb_id and media_type == 'Movie':
-            letterboxd_url = f'https://letterboxd.com/imdb/{imdb_id}/'
-            buttons.append({'label': 'Letterboxd', 'url': letterboxd_url})
-    for button in buttons:
-        button['label'] = button['label'][:32]
+        if url := get_review_url(site, is_movie, title, imdb_id, tmdb_id, review_ids):
+            buttons.append({'label': REVIEW_LABELS[site][:32], 'url': url})
     return buttons
 
 
@@ -1371,6 +1460,7 @@ async def sync_presence(
                     poster_url = 'large_image'
                     details_url = state_url = None
                     imdb_id: str | None = None
+                    review_tmdb_id: str | None = None
                     is_https = jf_host.startswith('https://')
 
                     if media_type == 'Episode':
@@ -1474,6 +1564,7 @@ async def sync_presence(
                             use_imdb=imdb_external_urls,
                             episode_imdb_id=episode_imdb_id,
                         )
+                        review_tmdb_id = tmdb_id
                         if not details_url and tmdb_id:
                             details_url = f'https://www.themoviedb.org/tv/{tmdb_id}'
                             if not state_url and season is not None:
@@ -1507,6 +1598,7 @@ async def sync_presence(
                             movie_external_urls,
                             use_imdb=imdb_external_urls,
                         )
+                        review_tmdb_id = tmdb_id
                         if not details_url and tmdb_id:
                             details_url = f'https://www.themoviedb.org/movie/{tmdb_id}'
 
@@ -1661,9 +1753,16 @@ async def sync_presence(
                         if media_type == 'Episode'
                         else media_dict.get('Name')
                     )
-                    review_buttons = build_review_buttons(
-                        review_sites, media_type, review_title, imdb_id
-                    )
+                    review_buttons: list[dict[str, str]] = []
+                    if review_sites:
+                        review_buttons = await build_review_buttons(
+                            cache_session,
+                            review_sites,
+                            media_type,
+                            review_title,
+                            imdb_id,
+                            review_tmdb_id,
+                        )
 
                     cached_media_id = media_id
                     cached_kwargs = {
