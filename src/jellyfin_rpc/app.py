@@ -69,7 +69,7 @@ rpc_logger = logging.getLogger('RPC')
 gui_logger = logging.getLogger('GUI')
 logging.addLevelName(15, 'VERBOSE')
 
-RELEASES_URL = 'https://github.com/mozak7726/JusticeRPC/releases'
+RELEASES_URL = 'https://github.com/mozak7726/VibeRPC/releases'
 
 THEME = {
     'bg': '#14100c',
@@ -351,7 +351,8 @@ class RPCWorker:
         return False
 
 
-UPDATE_ASSET_NAME = 'JusticeRPC-Windows.zip'
+UPDATE_ASSET_NAME = 'VibeRPC-Windows.zip'
+UPDATE_ASSET_SUFFIX = '-Windows.zip'
 
 
 def can_self_update() -> bool:
@@ -386,21 +387,26 @@ def download_update(url: str, path: str, digest: str, progress: Callable[[float]
         raise ValueError('Checksum Mismatch')
 
 
-def extract_update(zip_path: str, work_dir: str, exe_name: str) -> str:
+def extract_update(zip_path: str, work_dir: str) -> tuple[str, str]:
+    """Returns the folder of the new app and the name of its exe (it may have been renamed)."""
     target = os.path.join(work_dir, 'new')
     with zipfile.ZipFile(zip_path) as archive:
         archive.extractall(target)
     for root, _, files in os.walk(target):
-        if exe_name in files and os.path.isdir(os.path.join(root, '_internal')):
-            return root
+        exes = [name for name in files if name.lower().endswith('.exe')]
+        if len(exes) == 1 and os.path.isdir(os.path.join(root, '_internal')):
+            return root, exes[0]
     raise ValueError('App Not Found in Update')
 
 
-def launch_updater(new_dir: str, install_dir: str, exe_name: str, work_dir: str) -> None:
+def launch_updater(
+    new_dir: str, new_exe: str, install_dir: str, old_exe: str, work_dir: str
+) -> None:
     """Starts a small script that waits for the app to close, copies the new files and reopens it."""
     pid = os.getpid()
-    exe_path = os.path.join(install_dir, exe_name)
-    script = os.path.join(tempfile.gettempdir(), f'JusticeRPC-update-{pid}.cmd')
+    exe_path = os.path.join(install_dir, new_exe)
+    old_exe_path = os.path.join(install_dir, old_exe)
+    script = os.path.join(tempfile.gettempdir(), f'VibeRPC-update-{pid}.cmd')
     lines = [
         '@echo off',
         'chcp 65001 >nul',
@@ -409,7 +415,9 @@ def launch_updater(new_dir: str, install_dir: str, exe_name: str, work_dir: str)
         'ping -n 2 127.0.0.1 >nul',
         # only the app's own files are replaced: the exe and its _internal folder
         f'robocopy "{new_dir}\\_internal" "{install_dir}\\_internal" /MIR /R:10 /W:1 /NFL /NDL /NJH /NJS /NP >nul',
-        f'copy /y "{os.path.join(new_dir, exe_name)}" "{exe_path}" >nul',
+        f'copy /y "{os.path.join(new_dir, new_exe)}" "{exe_path}" >nul',
+        # if the app was renamed, the old exe is removed
+        *([f'del /f /q "{old_exe_path}"'] if new_exe.lower() != old_exe.lower() else []),
         f'start "" "{exe_path}" --updated',
         f'rmdir /s /q "{work_dir}"',
         '(goto) 2>nul & del "%~f0"',
@@ -439,7 +447,7 @@ class UpdateChecker(QThread):
     def run(self) -> None:
         try:
             response = requests.get(
-                'https://api.github.com/repos/mozak7726/JusticeRPC/releases/latest',
+                'https://api.github.com/repos/mozak7726/VibeRPC/releases/latest',
                 timeout=5,
                 verify=certifi.where(),
             )
@@ -447,7 +455,12 @@ class UpdateChecker(QThread):
             release = response.json()
             version_tag = release['tag_name'].lstrip('v')
             asset: dict[str, Any] = next(
-                (a for a in release.get('assets', []) if a.get('name') == UPDATE_ASSET_NAME), {}
+                (
+                    a
+                    for a in release.get('assets', [])
+                    if str(a.get('name', '')).endswith(UPDATE_ASSET_SUFFIX)
+                ),
+                {},
             )
             self.asset_url = str(asset.get('browser_download_url', ''))
             self.asset_digest = str(asset.get('digest') or '')
@@ -899,12 +912,11 @@ class Backend(QObject):
 
     def _download_update(self, url: str, digest: str) -> None:
         try:
-            work_dir = tempfile.mkdtemp(prefix='JusticeRPC-update-')
+            work_dir = tempfile.mkdtemp(prefix='VibeRPC-update-')
             zip_path = os.path.join(work_dir, UPDATE_ASSET_NAME)
             download_update(url, zip_path, digest, self._update_progress.emit)
-            exe_name = os.path.basename(sys.executable)
-            new_dir = extract_update(zip_path, work_dir, exe_name)
-            self._update_ready.emit((new_dir, work_dir))
+            new_dir, new_exe = extract_update(zip_path, work_dir)
+            self._update_ready.emit((new_dir, new_exe, work_dir))
         except (RequestException, OSError, zipfile.BadZipFile, ValueError) as e:
             gui_logger.error(f'Update Failed ({type(e).__name__}: {e})')
             self._update_ready.emit(None)
@@ -913,15 +925,15 @@ class Backend(QObject):
         self._update_progress_value = value
         self.updateChanged.emit()
 
-    def _on_update_ready(self, result: tuple[str, str] | None) -> None:
+    def _on_update_ready(self, result: tuple[str, str, str] | None) -> None:
         if result is None:
             self._update_state = 'install_failed'
             self.updateChanged.emit()
             return
-        new_dir, work_dir = result
+        new_dir, new_exe, work_dir = result
         try:
-            exe_name = os.path.basename(sys.executable)
-            launch_updater(new_dir, os.path.dirname(sys.executable), exe_name, work_dir)
+            old_exe = os.path.basename(sys.executable)
+            launch_updater(new_dir, new_exe, os.path.dirname(sys.executable), old_exe, work_dir)
         except OSError as e:
             gui_logger.error(f'Update Failed ({type(e).__name__})')
             self._update_state = 'install_failed'
@@ -964,7 +976,7 @@ class RPCWindow(QWidget):
         self.backend.connectionToggled.connect(self.sync_tray)
         self.backend.quitRequested.connect(self.quit_window)
 
-        self.setWindowTitle(f'Justice RPC v{__version__}')
+        self.setWindowTitle(f'VibeRPC v{__version__}')
         if sys.platform != 'darwin':
             self.setWindowIcon(self.icon_bundle)
         self.setMinimumSize(1000, 660)
@@ -987,7 +999,7 @@ class RPCWindow(QWidget):
         layout.addWidget(self.view)
 
         if sys.platform == 'darwin':
-            macos_quit_action = QAction('Quit JusticeRPC', self)
+            macos_quit_action = QAction('Quit VibeRPC', self)
             macos_quit_action.setMenuRole(QAction.MenuRole.QuitRole)
             macos_quit_action.triggered.connect(self.quit_window)
             self.addAction(macos_quit_action)
@@ -1027,7 +1039,7 @@ class RPCWindow(QWidget):
 
         self.tray_menu = QMenu(self)
         self.tray_icon = QSystemTrayIcon(tray_icon, self)
-        self.tray_icon.setToolTip('JusticeRPC')
+        self.tray_icon.setToolTip('VibeRPC')
 
         self.action_connect = self.tray_menu.addAction('Connect')
         font = self.action_connect.font()
@@ -1040,7 +1052,7 @@ class RPCWindow(QWidget):
         self.sync_tray(self.backend.is_connected())
 
         self.tray_menu.addSeparator()
-        action_quit = self.tray_menu.addAction('Quit JusticeRPC')
+        action_quit = self.tray_menu.addAction('Quit VibeRPC')
         action_quit.triggered.connect(self.quit_window)
 
         if sys.platform != 'darwin':
@@ -1227,7 +1239,7 @@ def main() -> None:
     png_bundle_path = os.path.abspath(os.path.join(bundle_dir, 'images', 'icons', png_bundle_name))
     png_active_path = os.path.abspath(os.path.join(bundle_dir, 'images', 'icons', png_active_name))
 
-    data_dir = os.getenv('JUSTICE_RPC_DATA_DIR', '')
+    data_dir = os.getenv('VIBE_RPC_DATA_DIR', '')
     if data_dir:
         data_dir = os.path.abspath(data_dir)
     elif sys.platform == 'win32':

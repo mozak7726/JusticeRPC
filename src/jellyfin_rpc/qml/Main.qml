@@ -1360,7 +1360,7 @@ Item {
                             layer.enabled: true
                             Image {
                                 anchors.fill: parent
-                                source: imagesDir + '/assets/justice_rpc_banner_wide.png'
+                                source: imagesDir + '/assets/vibe_rpc_banner_wide.png'
                                 fillMode: Image.PreserveAspectCrop
                                 verticalAlignment: Image.AlignBottom
                                 transformOrigin: Item.BottomRight
@@ -2254,7 +2254,7 @@ Item {
                         title: 'System'
                         SettingRow {
                             title: 'Open on Startup'
-                            desc: 'Launches Justice RPC when you log in.'
+                            desc: 'Launches VibeRPC when you log in.'
                             checked: win.cfg.OPEN_ON_STARTUP === true
                             onToggled: win.flip('OPEN_ON_STARTUP')
                         }
@@ -2266,7 +2266,7 @@ Item {
                         }
                         SettingRow {
                             title: 'Close Button Minimizes to Tray'
-                            desc: 'Keeps Justice RPC running when the window is closed.'
+                            desc: 'Keeps VibeRPC running when the window is closed.'
                             checked: win.cfg.MINIMIZE_ON_CLOSE === true
                             enabled: backend.trayAvailable
                             opacity: enabled ? 1 : 0.45
@@ -2355,7 +2355,7 @@ Item {
                                         failed: '  ·  Could not check',
                                         available: '  ·  Update available',
                                         downloading: '  ·  Downloading the update',
-                                        installing: '  ·  Justice RPC will reopen by itself',
+                                        installing: '  ·  VibeRPC will reopen by itself',
                                         install_failed: '  ·  Update failed (see Console)'
                                     }[backend.updateState] || '')
                                     color: backend.updateState === 'install_failed' ? theme.red
@@ -2431,7 +2431,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
             }
             Text {
-                text: 'JUSTICE RPC'
+                text: 'Vibe RPC'
                 color: theme.gold
                 font.family: theme.title
                 font.pixelSize: 19

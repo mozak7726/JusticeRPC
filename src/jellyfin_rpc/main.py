@@ -41,7 +41,7 @@ logging.addLevelName(15, 'VERBOSE')
 
 pkg_metadata = metadata('jellyfin-rpc')
 RPC_VERSION = pkg_metadata['Version']
-USER_AGENT = f'JusticeRPC/{RPC_VERSION} ( https://github.com/mozak7726/JusticeRPC )'
+USER_AGENT = f'VibeRPC/{RPC_VERSION} ( https://github.com/mozak7726/VibeRPC )'
 
 
 class RPCError(Exception):
@@ -811,7 +811,7 @@ def get_client_label(session_dict: dict[str, Any]) -> str | None:
     return client or None
 
 
-CLIENT_LOGO_BASE_URL = 'https://raw.githubusercontent.com/mozak7726/JusticeRPC/main/images/clients'
+CLIENT_LOGO_BASE_URL = 'https://raw.githubusercontent.com/mozak7726/VibeRPC/main/images/clients'
 
 # Keyword found in the Jellyfin client name -> logo file in images/clients
 CLIENT_LOGOS = {

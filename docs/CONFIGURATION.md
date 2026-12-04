@@ -12,7 +12,7 @@ The log file (`jellyfin_rpc.log`) is in the same folder. In the app, **Settings*
 
 ## Posters and Your Server Address
 
-Your server address can be public (`https://jellyfin.example.com`) or local (`http://localhost:8096`). Discord can only show posters and album covers from your server if it is public and uses HTTPS. Otherwise, JusticeRPC can get them from [TMDB](https://www.themoviedb.org/) (needs a free [API key](https://developer.themoviedb.org/docs/getting-started)) and from [MusicBrainz](https://musicbrainz.org/) through the [Cover Art Archive](https://coverartarchive.org/) (no key needed).
+Your server address can be public (`https://jellyfin.example.com`) or local (`http://localhost:8096`). Discord can only show posters and album covers from your server if it is public and uses HTTPS. Otherwise, VibeRPC can get them from [TMDB](https://www.themoviedb.org/) (needs a free [API key](https://developer.themoviedb.org/docs/getting-started)) and from [MusicBrainz](https://musicbrainz.org/) through the [Cover Art Archive](https://coverartarchive.org/) (no key needed).
 
 ## Signing In
 
@@ -76,7 +76,7 @@ If not specified, the INI and log files are the ones listed in [Where Your Setti
 
 ## Reporting a Problem
 
-Set the log level to `DEBUG` (in **Settings** or with `LOG_LEVEL`) and attach the log when you open a [GitHub issue](https://github.com/mozak7726/JusticeRPC/issues).
+Set the log level to `DEBUG` (in **Settings** or with `LOG_LEVEL`) and attach the log when you open a [GitHub issue](https://github.com/mozak7726/VibeRPC/issues).
 
 ## Building the App
 
@@ -92,8 +92,8 @@ Set the log level to `DEBUG` (in **Settings** or with `LOG_LEVEL`) and attach th
 2. Clone the GitHub repository.
 
     ```bash
-    git clone https://github.com/mozak7726/JusticeRPC.git
-    cd JusticeRPC
+    git clone https://github.com/mozak7726/VibeRPC.git
+    cd VibeRPC
     ```
 
 3. Build the standalone executable.
