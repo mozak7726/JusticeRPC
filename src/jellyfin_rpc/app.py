@@ -1,4 +1,5 @@
 import functools
+import hashlib
 import html
 import logging
 import os
@@ -8,7 +9,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
+import zipfile
+from collections.abc import Callable
 from configparser import ConfigParser, SectionProxy
 from contextlib import suppress
 from json.decoder import JSONDecodeError
@@ -347,10 +351,86 @@ class RPCWorker:
         return False
 
 
+UPDATE_ASSET_NAME = 'JusticeRPC-Windows.zip'
+
+
+def can_self_update() -> bool:
+    """Only the Windows app (exe) can replace its own files."""
+    return sys.platform == 'win32' and bool(getattr(sys, 'frozen', False))
+
+
+def is_writable(folder: str) -> bool:
+    try:
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except OSError:
+        return False
+
+
+def download_update(url: str, path: str, digest: str, progress: Callable[[float], None]) -> None:
+    sha256 = hashlib.sha256()
+    with requests.get(url, stream=True, timeout=30, verify=certifi.where()) as response:
+        response.raise_for_status()
+        total = int(response.headers.get('Content-Length', 0))
+        done, last = 0, 0.0
+        with open(path, 'wb') as f:
+            for chunk in response.iter_content(256 * 1024):
+                f.write(chunk)
+                sha256.update(chunk)
+                done += len(chunk)
+                if total and done / total - last >= 0.01:
+                    last = done / total
+                    progress(last)
+    # GitHub gives the SHA-256 of each release file: the download must match it
+    if digest.startswith('sha256:') and sha256.hexdigest() != digest.split(':', 1)[1].lower():
+        raise ValueError('Checksum Mismatch')
+
+
+def extract_update(zip_path: str, work_dir: str, exe_name: str) -> str:
+    target = os.path.join(work_dir, 'new')
+    with zipfile.ZipFile(zip_path) as archive:
+        archive.extractall(target)
+    for root, _, files in os.walk(target):
+        if exe_name in files and os.path.isdir(os.path.join(root, '_internal')):
+            return root
+    raise ValueError('App Not Found in Update')
+
+
+def launch_updater(new_dir: str, install_dir: str, exe_name: str, work_dir: str) -> None:
+    """Starts a small script that waits for the app to close, copies the new files and reopens it."""
+    pid = os.getpid()
+    exe_path = os.path.join(install_dir, exe_name)
+    script = os.path.join(tempfile.gettempdir(), f'JusticeRPC-update-{pid}.cmd')
+    lines = [
+        '@echo off',
+        'chcp 65001 >nul',
+        ':wait',
+        f'tasklist /FI "PID eq {pid}" /NH | find "{pid}" >nul && (ping -n 2 127.0.0.1 >nul & goto wait)',
+        'ping -n 2 127.0.0.1 >nul',
+        # only the app's own files are replaced: the exe and its _internal folder
+        f'robocopy "{new_dir}\\_internal" "{install_dir}\\_internal" /MIR /R:10 /W:1 /NFL /NDL /NJH /NJS /NP >nul',
+        f'copy /y "{os.path.join(new_dir, exe_name)}" "{exe_path}" >nul',
+        f'start "" "{exe_path}" --updated',
+        f'rmdir /s /q "{work_dir}"',
+        '(goto) 2>nul & del "%~f0"',
+    ]
+    with open(script, 'w', encoding='utf-8') as f:
+        f.write('\r\n'.join(lines) + '\r\n')
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(
+        subprocess, 'CREATE_NEW_PROCESS_GROUP', 0
+    )
+    subprocess.Popen(['cmd.exe', '/c', script], creationflags=flags, close_fds=True)
+
+
 class UpdateChecker(QThread):
     update_signal = Signal(str)
     latest_signal = Signal()
     failed_signal = Signal()
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.asset_url = ''
+        self.asset_digest = ''
 
     @staticmethod
     def parse_version(version_tag: str) -> tuple[int, ...]:
@@ -364,7 +444,13 @@ class UpdateChecker(QThread):
                 verify=certifi.where(),
             )
             response.raise_for_status()
-            version_tag = response.json()['tag_name'].lstrip('v')
+            release = response.json()
+            version_tag = release['tag_name'].lstrip('v')
+            asset: dict[str, Any] = next(
+                (a for a in release.get('assets', []) if a.get('name') == UPDATE_ASSET_NAME), {}
+            )
+            self.asset_url = str(asset.get('browser_download_url', ''))
+            self.asset_digest = str(asset.get('digest') or '')
             if self.parse_version(__version__) < self.parse_version(version_tag):
                 self.update_signal.emit(version_tag)
             else:
@@ -390,6 +476,9 @@ class Backend(QObject):
     librariesChanged = Signal()
     updateChanged = Signal()
     connectionToggled = Signal(bool)
+    quitRequested = Signal()
+    _update_progress = Signal(float)
+    _update_ready = Signal(object)
     _libraries_loaded = Signal(object)
 
     def __init__(
@@ -413,6 +502,7 @@ class Backend(QObject):
         self._libraries_state = ''
         self._update_state = ''
         self._update_version = ''
+        self._update_progress_value = 0.0
 
         config = load_config(ini_path)
         self._read_settings(config)
@@ -428,6 +518,8 @@ class Backend(QObject):
         self.update_checker.latest_signal.connect(lambda: self._set_update_state('latest'))
         self.update_checker.failed_signal.connect(lambda: self._set_update_state('failed'))
         self._libraries_loaded.connect(self._on_libraries)
+        self._update_progress.connect(self._on_update_progress)
+        self._update_ready.connect(self._on_update_ready)
 
     # ---------- Settings ----------
 
@@ -769,9 +861,77 @@ class Backend(QObject):
         self.updateChanged.emit()
 
     def _on_update(self, version_tag: str) -> None:
+        if self._update_state in ('downloading', 'installing'):
+            return
         self._update_version = version_tag
         self._update_state = 'available'
         self.updateChanged.emit()
+
+    # ---------- Installing an update from the app ----------
+
+    @Property(bool, constant=True)
+    def canSelfUpdate(self) -> bool:
+        return can_self_update()
+
+    @Property(float, notify=updateChanged)
+    def updateProgress(self) -> float:
+        return self._update_progress_value
+
+    @Slot()
+    def installUpdate(self) -> None:
+        if self._update_state not in ('available', 'install_failed'):
+            return
+        url = self.update_checker.asset_url
+        if not can_self_update() or not url.startswith('https://github.com/'):
+            self.openReleases()
+            return
+        if not is_writable(os.path.dirname(sys.executable)):
+            gui_logger.error('Cannot Update in This Folder: Download the Update Manually')
+            self.openReleases()
+            return
+        gui_logger.info(f'Downloading Update {self._update_version}')
+        self._update_state = 'downloading'
+        self._update_progress_value = 0.0
+        self.updateChanged.emit()
+        threading.Thread(
+            target=self._download_update, args=(url, self.update_checker.asset_digest), daemon=True
+        ).start()
+
+    def _download_update(self, url: str, digest: str) -> None:
+        try:
+            work_dir = tempfile.mkdtemp(prefix='JusticeRPC-update-')
+            zip_path = os.path.join(work_dir, UPDATE_ASSET_NAME)
+            download_update(url, zip_path, digest, self._update_progress.emit)
+            exe_name = os.path.basename(sys.executable)
+            new_dir = extract_update(zip_path, work_dir, exe_name)
+            self._update_ready.emit((new_dir, work_dir))
+        except (RequestException, OSError, zipfile.BadZipFile, ValueError) as e:
+            gui_logger.error(f'Update Failed ({type(e).__name__}: {e})')
+            self._update_ready.emit(None)
+
+    def _on_update_progress(self, value: float) -> None:
+        self._update_progress_value = value
+        self.updateChanged.emit()
+
+    def _on_update_ready(self, result: tuple[str, str] | None) -> None:
+        if result is None:
+            self._update_state = 'install_failed'
+            self.updateChanged.emit()
+            return
+        new_dir, work_dir = result
+        try:
+            exe_name = os.path.basename(sys.executable)
+            launch_updater(new_dir, os.path.dirname(sys.executable), exe_name, work_dir)
+        except OSError as e:
+            gui_logger.error(f'Update Failed ({type(e).__name__})')
+            self._update_state = 'install_failed'
+            self.updateChanged.emit()
+            return
+        gui_logger.info('Installing Update and Restarting')
+        self._update_state = 'installing'
+        self._update_progress_value = 1.0
+        self.updateChanged.emit()
+        QTimer.singleShot(800, self.quitRequested.emit)
 
 
 class RPCWindow(QWidget):
@@ -802,6 +962,7 @@ class RPCWindow(QWidget):
 
         self.backend = Backend(ini_path, log_path, log_queue, self)
         self.backend.connectionToggled.connect(self.sync_tray)
+        self.backend.quitRequested.connect(self.quit_window)
 
         self.setWindowTitle(f'Justice RPC v{__version__}')
         if sys.platform != 'darwin':
@@ -841,9 +1002,12 @@ class RPCWindow(QWidget):
 
         self.backend.checkUpdates()
 
+        just_updated = '--updated' in sys.argv
+        if just_updated:
+            gui_logger.info(f'Updated to Version {__version__}')
         if self.backend.setting('JELLYFIN_HOST'):
             self.backend.toggleConnection()
-            if not self.backend.setting('START_MINIMIZED'):
+            if just_updated or not self.backend.setting('START_MINIMIZED'):
                 self.show()
         else:
             self.show()

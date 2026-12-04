@@ -2332,20 +2332,74 @@ Item {
                                 x: 8
                                 spacing: 14
                                 GoldButton {
-                                    icon: backend.updateState === 'available' ? '\uE896' : '\uE895'
-                                    text: backend.updateState === 'available' ? 'Download ' + backend.updateVersion : 'Check for Updates'
-                                    onClicked: backend.updateState === 'available' ? backend.openReleases() : backend.checkUpdates()
+                                    readonly property string st: backend.updateState
+                                    readonly property bool busy: st === 'downloading' || st === 'installing'
+                                    readonly property bool hasUpdate: st === 'available' || st === 'install_failed'
+                                    opacity: busy ? 0.75 : 1
+                                    icon: hasUpdate || busy ? '\uE896' : '\uE895'
+                                    text: st === 'downloading' ? 'Downloading… ' + Math.round(backend.updateProgress * 100) + '%'
+                                          : st === 'installing' ? 'Restarting…'
+                                          : st === 'install_failed' ? 'Try Again'
+                                          : st === 'available' ? (backend.canSelfUpdate ? 'Install ' : 'Download ') + backend.updateVersion
+                                          : 'Check for Updates'
+                                    onClicked: {
+                                        if (busy) return
+                                        if (hasUpdate) backend.installUpdate()
+                                        else backend.checkUpdates()
+                                    }
                                 }
                                 Text {
                                     text: 'Version ' + backend.version + ({
                                         checking: '  ·  Checking…',
                                         latest: '  ·  Up to date',
                                         failed: '  ·  Could not check',
-                                        available: '  ·  Update available'
+                                        available: '  ·  Update available',
+                                        downloading: '  ·  Downloading the update',
+                                        installing: '  ·  Justice RPC will reopen by itself',
+                                        install_failed: '  ·  Update failed (see Console)'
                                     }[backend.updateState] || '')
-                                    color: backend.updateState === 'available' ? theme.gold : theme.muted
+                                    color: backend.updateState === 'install_failed' ? theme.red
+                                           : backend.updateState === 'latest' || backend.updateState === 'failed' || backend.updateState === '' ? theme.muted : theme.gold
                                     font.pixelSize: 13
                                     anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
+                            // Download progress
+                            Item {
+                                x: 8
+                                width: parent.width - 16
+                                height: backend.updateState === 'downloading' || backend.updateState === 'installing' ? 22 : 0
+                                clip: true
+                                Behavior on height { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+                                Rectangle {
+                                    y: 14
+                                    width: parent.width
+                                    height: 6
+                                    radius: 3
+                                    color: theme.input
+                                    Rectangle {
+                                        width: parent.width * backend.updateProgress
+                                        height: parent.height
+                                        radius: 3
+                                        color: theme.gold
+                                        Behavior on width { NumberAnimation { duration: 200 } }
+                                    }
+                                }
+                            }
+                            Text {
+                                x: 10
+                                topPadding: 8
+                                visible: backend.updateState === 'available'
+                                text: "See what's new"
+                                color: newsMouse.containsMouse ? theme.goldLight : theme.gold
+                                font.pixelSize: 13
+                                font.underline: newsMouse.containsMouse
+                                MouseArea {
+                                    id: newsMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.openReleases()
                                 }
                             }
                             Item { width: 1; height: 8 }
@@ -2488,7 +2542,7 @@ Item {
         // Update available: opens the releases page
         Glass {
             id: updatePill
-            visible: backend.updateState === 'available'
+            visible: backend.updateState === 'available' || backend.updateState === 'downloading' || backend.updateState === 'installing'
             anchors.right: statusPill.left
             anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
@@ -2508,7 +2562,8 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
-                    text: 'Update ' + backend.updateVersion
+                    text: backend.updateState === 'downloading' ? 'Updating ' + Math.round(backend.updateProgress * 100) + '%'
+                          : backend.updateState === 'installing' ? 'Restarting…' : 'Update ' + backend.updateVersion
                     color: theme.gold
                     font.pixelSize: 13
                     font.weight: Font.DemiBold
@@ -2520,7 +2575,7 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: backend.openReleases()
+                onClicked: { win.commitFields(); win.page = 4 }
             }
         }
 

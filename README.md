@@ -54,7 +54,7 @@ Since version 0.2.0, the app has a new interface with smooth animations and liqu
 - **Discord**: what your status shows, with a live preview that updates as you change a setting. When nothing is playing, the preview shows an example and cycles through the client logos.
 - **Artwork**: search any movie or show to compare its 3 posters (Jellyfin, TMDB and custom). The one with the golden border is the one Discord shows.
 - **Filters**: media types, and libraries or tags to hide from Discord (or the only ones to show).
-- **Settings**: your server and Quick Connect, startup options, advanced options, and updates.
+- **Settings**: your server and Quick Connect, startup options, advanced options, and updates. When a new version is out, click **Install** and the app updates itself and reopens (Windows app only).
 
 <p align="center">
   <img src="images/docs/justice_rpc_app.png" alt="JusticeRPC app, Discord page with the live preview" width="700" />
