@@ -1654,10 +1654,10 @@ async def sync_presence(
 
                     client_label = get_client_label(session_dict) if show_client_name else None
                     if client_label:
-                        if display_name:
-                            display_name = f'{display_name} • {client_label}'
-                        else:
-                            display_name = client_label
+                        if not display_name:
+                            is_watching = activity_type == ActivityType.WATCHING
+                            display_name = 'on Jellyfin' if is_watching else 'Jellyfin'
+                        display_name = f'{display_name} with {client_label}'
 
                     review_title = (
                         media_dict.get('SeriesName')
