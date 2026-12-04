@@ -811,6 +811,33 @@ def get_client_label(session_dict: dict[str, Any]) -> str | None:
     return client or None
 
 
+CLIENT_LOGO_BASE_URL = 'https://raw.githubusercontent.com/mozak7726/JusticeRPC/main/images/clients'
+
+# Keyword found in the Jellyfin client name -> logo file in images/clients
+CLIENT_LOGOS = {
+    'odin': 'odin',
+    'zappy': 'zappy',
+    'infuse': 'infuse',
+    'swiftfin': 'swiftfin',
+    'streamyfin': 'streamyfin',
+    'finamp': 'finamp',
+    'moonfin': 'moonfin',
+    'findroid': 'findroid',
+    'fladder': 'fladder',
+    'feishin': 'feishin',
+    'kodi': 'kodi',
+    'aiostreams': 'aiostreams',
+}
+
+
+def get_client_logo(session_dict: dict[str, Any]) -> str | None:
+    client = str(session_dict.get('Client') or '').lower()
+    for keyword, logo in CLIENT_LOGOS.items():
+        if keyword in client:
+            return f'{CLIENT_LOGO_BASE_URL}/{logo}.png'
+    return None
+
+
 async def get_custom_poster(session: ClientSession, url_template: str, imdb_id: str) -> str | None:
     poster_url = url_template.replace('{imdb_id}', imdb_id)
     try:
@@ -1063,6 +1090,7 @@ async def sync_presence(
     artist_in_status = config.getboolean('ARTIST_IN_STATUS', False)
     imdb_external_urls = config.getboolean('IMDB_EXTERNAL_LINKS', False)
     show_client_name = config.getboolean('SHOW_CLIENT_NAME', False)
+    show_client_logo = config.getboolean('SHOW_CLIENT_LOGO', False)
 
     custom_poster_url = config.get('CUSTOM_POSTER_URL', '').strip()
     if custom_poster_url and '{imdb_id}' not in custom_poster_url:
@@ -1131,6 +1159,7 @@ async def sync_presence(
 
     cached_media_id = None
     cached_kwargs: dict[str, Any] = {}
+    cached_client_logo: str | None = None
     cached_program_dict: dict[str, Any] = {}
 
     while True:
@@ -1762,6 +1791,7 @@ async def sync_presence(
                             review_tmdb_id,
                         )
 
+                    cached_client_logo = get_client_logo(session_dict) if show_client_logo else None
                     cached_media_id = media_id
                     cached_kwargs = {
                         'activity_type': activity_type,
@@ -1806,7 +1836,11 @@ async def sync_presence(
                     continue
 
                 small_image = (
-                    'media_paused' if session_paused else 'small_image' if show_jf_logo else None
+                    'media_paused'
+                    if session_paused
+                    else (cached_client_logo or 'small_image')
+                    if show_jf_logo
+                    else None
                 )
 
                 if rpc_state.last_activity_str != activity_str:

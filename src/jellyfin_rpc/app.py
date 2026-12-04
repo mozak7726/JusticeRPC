@@ -106,6 +106,7 @@ TOOLTIPS = {
     'SEEK_THRESHOLD': "Playback jump in seconds required to resync Discord's elapsed timer when seeking.",
     'PAUSED_TIMEOUT': 'Delay in seconds before clearing the activity when paused. Set to 0 to clear immediately.',
     'SHOW_CLIENT_NAME': 'Shows the Jellyfin client you are using (e.g., "Watching on Jellyfin with Odin").',
+    'SHOW_CLIENT_LOGO': 'Replaces the small Jellyfin logo with the logo of your client (e.g., Odin, Infuse, Swiftfin) when it is recognized.',
     'CUSTOM_POSTER_URL': 'Uses posters from a custom URL based on the IMDb ID of movies and shows. Falls back to the default poster if the image is not found.',
     'START_MINIMIZED': 'Starts hidden in the system tray when the connection starts automatically.',
     'MINIMIZE_ON_CLOSE': 'Keeps JusticeRPC running in the system tray when the window is closed.',
@@ -981,6 +982,7 @@ class RPCWindow(QWidget):
         self.create_checkbox(card, 'HIDE_MEDIA_TITLE', 'Hide Media Title')
         self.create_checkbox(card, 'ARTIST_IN_STATUS', 'Prefer Artist in Music Status')
         self.create_checkbox(card, 'SHOW_JELLYFIN_LOGO', 'Show Small Jellyfin Logo')
+        self.create_checkbox(card, 'SHOW_CLIENT_LOGO', 'Use Client Logo Instead', badge='NEW')
         self.create_checkbox(card, 'IMDB_EXTERNAL_LINKS', 'Prefer IMDb External Links')
 
         card = self.create_card(
@@ -1306,6 +1308,7 @@ class RPCWindow(QWidget):
             ('SHOW_CLIENT_NAME', False),
             ('SHOW_SERVER_NAME', False),
             ('SHOW_JELLYFIN_LOGO', True),
+            ('SHOW_CLIENT_LOGO', False),
             ('HIDE_MEDIA_TITLE', False),
             ('ARTIST_IN_STATUS', False),
             ('IMDB_EXTERNAL_LINKS', False),

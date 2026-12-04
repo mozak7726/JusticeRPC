@@ -5,9 +5,10 @@
 
 JusticeRPC updates your Discord status with what you're watching or listening to on your Jellyfin server. Make sure your desktop client for Discord is running and your [Activity Sharing](https://support.discord.com/hc/en-us/articles/7931156448919-Activity-Sharing-on-Discord-FAQ) settings are enabled.
 
-JusticeRPC is a fork of [jellyfin-rpc](https://github.com/kennethsible/jellyfin-rpc) by Ken Sible. It adds three optional features:
+JusticeRPC is a fork of [jellyfin-rpc](https://github.com/kennethsible/jellyfin-rpc) by Ken Sible. It adds four optional features:
 
 - **Client name**: shows which Jellyfin client you're using (e.g., `Odin`, `Finamp` or `Jellyfin Web`).
+- **Client logo**: replaces the small Jellyfin logo with your client's logo (e.g., Odin, Infuse or Swiftfin).
 - **Custom posters**: uses posters from a custom URL based on the IMDb ID.
 - **Review buttons**: adds up to 2 buttons linking to the movie or show on IMDb, TMDB, Letterboxd, Rotten Tomatoes, Metacritic or Trakt.
 
@@ -49,7 +50,7 @@ Close any other Jellyfin RPC app before starting JusticeRPC, otherwise both will
 
 Everything is set in the app, no need to edit any file:
 
-- **Discord** page: turn on **Show Client Name**, and pick up to 2 **Review Buttons**.
+- **Discord** page: turn on **Show Client Name** and **Use Client Logo Instead**, and pick up to 2 **Review Buttons**.
 - **Artwork** page: turn on **Use Custom Posters**. The poster URL is filled in for you.
 
 Changes apply right away, even while connected.
@@ -96,6 +97,7 @@ Every setting is available in the app. The table below lists the matching INI ke
 | `ARTIST_IN_STATUS` | `false` | Prioritizes the artist (and album) in your Discord status instead of the track name. |
 | `IMDB_EXTERNAL_LINKS` | `false` | Prioritizes IMDb for external links over other metadata providers. |
 | `SHOW_CLIENT_NAME` | `false` | Shows the Jellyfin client in the activity name (e.g., "Watching on Jellyfin with Odin") and when hovering over the poster. |
+| `SHOW_CLIENT_LOGO` | `false` | Replaces the small Jellyfin logo with the logo of your client when it is recognized (Odin, Zappy, Infuse, Swiftfin, Streamyfin, Finamp, Moonfin, Findroid, Fladder, Feishin, Kodi, AIOStreams). Other clients keep the Jellyfin logo. Requires `SHOW_JELLYFIN_LOGO`. |
 | `CUSTOM_POSTER_URL` | — | URL template containing `{imdb_id}` for custom movie and series posters (e.g., `https://btttr.cc/poster-n/imdb/poster-default/{imdb_id}.jpg?tag=none`). Falls back to the default poster if the image is unavailable. |
 | `REVIEW_BUTTONS` | — | Comma-separated list of review sites shown as buttons for movies and shows (`imdb`, `tmdb`, `letterboxd`, `rottentomatoes`, `metacritic`, `trakt`). Each button opens the exact page of the movie or show, found via [Wikidata](https://www.wikidata.org/), or a search when the page is unknown. Discord displays at most 2 buttons, and they are only visible to other users. Letterboxd is for movies only. |
 | `POLLING_RATE` | `5` | Interval in seconds to poll Jellyfin sessions, or the minimum delay between WebSocket events (if your Jellyfin server and reverse proxy support WebSockets). |
