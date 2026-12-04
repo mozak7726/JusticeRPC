@@ -795,10 +795,7 @@ REVIEW_SITES = ('imdb', 'rottentomatoes', 'letterboxd')
 
 def get_client_label(session_dict: dict[str, Any]) -> str | None:
     client = str(session_dict.get('Client') or '').strip()
-    device = str(session_dict.get('DeviceName') or '').strip()
-    if client and device:
-        return f'{client} ({device})'
-    return client or device or None
+    return client or None
 
 
 async def get_custom_poster(session: ClientSession, url_template: str, imdb_id: str) -> str | None:
