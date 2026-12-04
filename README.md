@@ -12,9 +12,9 @@ JusticeRPC is a fork of [jellyfin-rpc](https://github.com/kennethsible/jellyfin-
 - **Review buttons**: adds buttons linking to IMDb, Rotten Tomatoes or Letterboxd.
 
 <p align="center">
-  <img src="images/docs/justice_rpc_series.png" alt="Discord Episode Activity with client name and review buttons" width="300" />
+  <img src="images/docs/discord_series.png" alt="Discord Episode Activity with client name and review buttons" width="300" />
   <br />
-  <img src="images/docs/justice_rpc_music.png" alt="Discord Music Activity with client name" width="300" />
+  <img src="images/docs/discord_music.png" alt="Discord Music Activity with client name" width="300" />
 </p>
 
 ## Installation
