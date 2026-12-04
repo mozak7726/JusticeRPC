@@ -3,19 +3,13 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Effects
 
-ApplicationWindow {
+Item {
     id: win
-    width: 1120
-    height: 740
-    minimumWidth: 980
-    minimumHeight: 640
-    visible: true
-    title: 'Justice RPC (Qt Quick preview)'
-    color: theme.bg
-    font.family: 'Segoe UI'
+    width: 1140
+    height: 760
 
     // =====================================================================
-    // Theme (same colors as the current app)
+    // Theme
     // =====================================================================
     QtObject {
         id: theme
@@ -36,49 +30,32 @@ ApplicationWindow {
         readonly property color goldInk: '#1a120a'
         readonly property color green: '#6fcf7f'
         readonly property color red: '#e2685c'
-        readonly property string icons: 'Segoe Fluent Icons'
+        readonly property string icons: Qt.fontFamilies().indexOf('Segoe Fluent Icons') >= 0
+                                        ? 'Segoe Fluent Icons' : 'Segoe MDL2 Assets'
+        readonly property string title: Qt.fontFamilies().indexOf('Perpetua Titling MT') >= 0
+                                        ? 'Perpetua Titling MT' : 'Georgia'
     }
 
     // =====================================================================
-    // State (mock settings; nothing is saved)
+    // State: every setting comes from the app (backend.settings) and is saved right away
     // =====================================================================
     property int page: 0
-    property int connState: 0 // 0 = off, 1 = connecting, 2 = connected
+    readonly property var cfg: backend.settings
+    // 0 = off, 1 = connecting (or waiting for Quick Connect), 2 = connected
+    readonly property int connState: !backend.connected ? 0
+                                     : backend.services.discord && backend.services.jellyfin ? 2 : 1
 
     // Discord
-    property bool showClientName: true
-    property bool showClientLogo: true
-    property bool showJfLogo: true
-    property bool showServerName: false
-    property bool hideTitle: false
-    property bool artistInStatus: false
-    property bool imdbLinks: false
-    property var reviewSel: ['letterboxd', 'rottentomatoes']
+    readonly property bool showClientName: cfg.SHOW_CLIENT_NAME
+    readonly property bool showClientLogo: cfg.SHOW_CLIENT_LOGO
+    readonly property bool showJfLogo: cfg.SHOW_JELLYFIN_LOGO
+    readonly property bool showServerName: cfg.SHOW_SERVER_NAME
+    readonly property bool hideTitle: cfg.HIDE_MEDIA_TITLE
+    readonly property var reviewSel: cfg.REVIEW_BUTTONS
 
     // Artwork
-    property bool customPosters: true
-    property bool alwaysTmdb: false
-    property bool seasonPosters: false
-    property bool textlessPosters: false
-    property bool searchMusicBrainz: true
-    property bool alwaysCoverArt: false
-    property bool releaseCovers: false
-
-    // Filters
-    property var mediaTypes: ({ Movies: true, Shows: true, Music: true, LiveTV: true })
-    property int libraryMode: 0 // 0 = Denylist, 1 = Allowlist
-    property var librarySel: ['Anime']
-    property int tagMode: 0
-    property var tags: ['private', 'kids']
-
-    // Settings
-    property bool openOnStartup: true
-    property bool startMinimized: true
-    property bool minimizeOnClose: true
-    property int pollingRate: 5
-    property int seekThreshold: 10
-    property int pausedTimeout: 300
-    property int logLevel: 2
+    readonly property bool customPosters: cfg.CUSTOM_POSTER_URL !== ''
+    readonly property bool alwaysTmdb: cfg.ALWAYS_USE_TMDB
 
     readonly property var pages: [
         { title: 'Home' },
@@ -95,6 +72,8 @@ ApplicationWindow {
         { key: 'metacritic', name: 'Metacritic' },
         { key: 'trakt', name: 'Trakt' }
     ]
+    readonly property var mediaTypeOrder: ['Movies', 'Shows', 'Music', 'LiveTV']
+    readonly property var logLevels: ['DEBUG', 'VERBOSE', 'INFO', 'WARNING', 'ERROR']
 
     // Example shown when nothing is playing
     property int elapsed: 3912
@@ -113,11 +92,20 @@ ApplicationWindow {
     ]
     property int mockIndex: 0
 
-    // Real playback, read from your Jellyfin server by demo.py
+    // Real playback, read from your Jellyfin server
     readonly property var np: bridge.nowPlaying
     readonly property bool live: np.title !== undefined
     property int livePosition: 0
     readonly property string serverName: bridge.serverName || 'My Server'
+
+    function flip(key) { backend.set(key, !cfg[key]) }
+    // Saves the text field being edited before an action (clicking does not move the focus)
+    function commitFields() { win.forceActiveFocus() }
+    function connectOrDisconnect() {
+        commitFields()
+        if (!backend.connected && !cfg.JELLYFIN_HOST) { win.page = 4; return }
+        backend.toggleConnection()
+    }
 
     function clientName() {
         return live ? np.client : mockClients[mockIndex].name
@@ -128,7 +116,7 @@ ApplicationWindow {
             return imagesDir + '/clients/' + key + '.png'
         return imagesDir + '/assets/small_image.png'
     }
-    // Same wording as the real app (see sync_presence in main.py)
+    // Same wording as the activity sent to Discord (see sync_presence in main.py)
     function activityName() {
         const kind = live ? np.kind : 'Watching'
         const client = showClientName ? clientName() : ''
@@ -191,7 +179,7 @@ ApplicationWindow {
         if (i >= 0) s.splice(i, 1)
         else if (s.length < 2) s.push(key)
         else { limitShake.restart(); return }
-        reviewSel = s
+        backend.set('REVIEW_BUTTONS', s)
     }
     function toggleIn(list, item) {
         const s = list.slice()
@@ -200,6 +188,10 @@ ApplicationWindow {
         else s.push(item)
         return s
     }
+    function toggleMediaType(key) {
+        const on = cfg.MEDIA_TYPES.indexOf(key) >= 0
+        backend.set('MEDIA_TYPES', mediaTypeOrder.filter(m => m === key ? !on : cfg.MEDIA_TYPES.indexOf(m) >= 0))
+    }
     function formatTime(seconds) {
         const h = Math.floor(seconds / 3600)
         const m = Math.floor(seconds % 3600 / 60)
@@ -207,7 +199,6 @@ ApplicationWindow {
         return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0')
     }
 
-    Timer { id: connectTimer; interval: 1600; onTriggered: win.connState = 2 }
     Timer {
         interval: 1000
         running: true
@@ -228,8 +219,11 @@ ApplicationWindow {
         target: bridge
         function onChanged() {
             if (win.live) win.livePosition = win.np.position
-            if (bridge.connected && win.connState === 0) win.connState = 2
         }
+    }
+    onPageChanged: {
+        if (page === 3 && backend.libraries.length === 0 && backend.librariesState !== 'loading')
+            backend.loadLibraries()
     }
 
     // =====================================================================
@@ -595,7 +589,9 @@ ApplicationWindow {
         property alias text: input.text
         property string placeholder
         property bool secret: false
+        property bool readOnly: false
         signal accepted()
+        signal editingFinished()
         width: parent ? parent.width : 0
         spacing: 7
         Text {
@@ -609,10 +605,10 @@ ApplicationWindow {
             width: parent.width
             height: 42
             radius: 10
-            color: theme.input
-            border.color: input.activeFocus ? theme.goldDark : fieldHover.hovered ? theme.border : theme.line
+            color: fld.readOnly ? Qt.darker(theme.input, 1.15) : theme.input
+            border.color: input.activeFocus ? theme.goldDark : fieldHover.hovered && !fld.readOnly ? theme.border : theme.line
             Behavior on border.color { ColorAnimation { duration: 180 } }
-            HoverHandler { id: fieldHover; cursorShape: Qt.IBeamCursor }
+            HoverHandler { id: fieldHover; cursorShape: fld.readOnly ? Qt.ArrowCursor : Qt.IBeamCursor }
 
             TextInput {
                 id: input
@@ -620,13 +616,16 @@ ApplicationWindow {
                 anchors.leftMargin: 14
                 anchors.rightMargin: 14
                 verticalAlignment: TextInput.AlignVCenter
-                color: theme.text
+                color: fld.readOnly ? theme.muted : theme.text
                 font.pixelSize: 14
                 selectionColor: theme.goldDark
                 selectByMouse: true
                 clip: true
-                echoMode: fld.secret ? TextInput.Password : TextInput.Normal
+                readOnly: fld.readOnly
+                // keys stay hidden unless you are editing them
+                echoMode: fld.secret && !input.activeFocus ? TextInput.Password : TextInput.Normal
                 onAccepted: fld.accepted()
+                onEditingFinished: fld.editingFinished()
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     text: fld.placeholder
@@ -641,7 +640,7 @@ ApplicationWindow {
                 height: 2
                 radius: 1
                 color: theme.gold
-                width: input.activeFocus ? parent.width - 20 : 0
+                width: input.activeFocus && !fld.readOnly ? parent.width - 20 : 0
                 Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
             }
         }
@@ -1384,6 +1383,49 @@ ApplicationWindow {
                         }
                     }
 
+                    // Quick Connect: shows the code to type in Jellyfin
+                    Item {
+                        width: parent.width
+                        height: backend.quickConnectCode ? qcCard.height : 0
+                        opacity: backend.quickConnectCode ? 1 : 0
+                        visible: height > 0
+                        clip: true
+                        Behavior on height { NumberAnimation { duration: 380; easing.type: Easing.OutCubic } }
+                        Behavior on opacity { NumberAnimation { duration: 300 } }
+                        Card {
+                            id: qcCard
+                            title: 'Quick Connect'
+                            isNew: false
+                            subtitle: 'In Jellyfin, open your profile, then Quick Connect, and enter this code.'
+                            Row {
+                                x: 8
+                                spacing: 22
+                                Text {
+                                    text: backend.quickConnectCode
+                                    color: theme.gold
+                                    font.pixelSize: 40
+                                    font.bold: true
+                                    font.letterSpacing: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                                GoldButton {
+                                    visible: backend.quickConnectUrl !== ''
+                                    icon: ''
+                                    text: 'Open Jellyfin'
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    onClicked: backend.openUrl(backend.quickConnectUrl)
+                                }
+                                Text {
+                                    text: 'Waiting for approval…'
+                                    color: theme.muted
+                                    font.pixelSize: 13
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
+                            Item { width: 1; height: 6 }
+                        }
+                    }
+
                     Row {
                         width: parent.width
                         spacing: 18
@@ -1400,7 +1442,7 @@ ApplicationWindow {
                                     id: svc
                                     required property int index
                                     required property string modelData
-                                    readonly property bool ok: win.connState === 2
+                                    readonly property bool ok: backend.services[modelData.toLowerCase()] === true
                                     width: parent.width
                                     height: 34
                                     opacity: 0.4
@@ -1433,7 +1475,9 @@ ApplicationWindow {
                                         }
                                         Text {
                                             text: svc.modelData === 'Jellyfin' && bridge.connected
-                                                  ? 'Jellyfin  ·  ' + win.serverName : svc.modelData
+                                                  ? 'Jellyfin  ·  ' + win.serverName
+                                                  : svc.modelData === 'TMDB' && !win.cfg.TMDB_API_KEY
+                                                    ? 'TMDB  ·  optional' : svc.modelData
                                             color: theme.text
                                             font.pixelSize: 14
                                             anchors.verticalCenter: parent.verticalCenter
@@ -1445,12 +1489,20 @@ ApplicationWindow {
                             GoldButton {
                                 x: 8
                                 width: parent.width - 16
-                                outline: win.connState === 2
-                                text: ['Connect', 'Connecting…', 'Disconnect'][win.connState]
-                                onClicked: {
-                                    if (win.connState === 0) { win.connState = 1; connectTimer.start() }
-                                    else { connectTimer.stop(); win.connState = 0 }
-                                }
+                                outline: win.connState > 0
+                                icon: win.connState > 0 ? '' : ''
+                                text: ['Connect', 'Cancel', 'Disconnect'][win.connState]
+                                onClicked: win.connectOrDisconnect()
+                            }
+                            Text {
+                                x: 8
+                                width: parent.width - 16
+                                topPadding: 8
+                                visible: !win.cfg.JELLYFIN_HOST
+                                text: 'Add your server in Settings first.'
+                                color: theme.muted
+                                font.pixelSize: 12
+                                horizontalAlignment: Text.AlignHCenter
                             }
                         }
 
@@ -1502,6 +1554,67 @@ ApplicationWindow {
                             }
                         }
                     }
+
+                    // Console: what the app is doing
+                    Card {
+                        id: consoleCard
+                        title: 'Console'
+                        Text {
+                            parent: consoleCard
+                            anchors.right: parent.right
+                            anchors.rightMargin: 20
+                            y: 15
+                            text: 'Clear'
+                            color: clearMouse.containsMouse ? theme.gold : theme.muted
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            MouseArea {
+                                id: clearMouse
+                                anchors.fill: parent
+                                anchors.margins: -6
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.clearLog()
+                            }
+                        }
+                        Rectangle {
+                            x: 8
+                            width: parent.width - 16
+                            height: 190
+                            radius: 12
+                            color: '#110d0a'
+                            border.color: theme.line
+                            Flickable {
+                                id: logFlick
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                clip: true
+                                contentWidth: width
+                                contentHeight: logText.height
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                TextEdit {
+                                    id: logText
+                                    width: logFlick.width - 10
+                                    readOnly: true
+                                    selectByMouse: true
+                                    textFormat: TextEdit.RichText
+                                    wrapMode: TextEdit.Wrap
+                                    color: theme.text
+                                    selectionColor: theme.goldDark
+                                    font.family: 'Consolas'
+                                    font.pixelSize: 12
+                                    text: backend.logHtml
+                                    onLinkActivated: link => backend.openUrl(link)
+                                    onTextChanged: Qt.callLater(() => logFlick.contentY = Math.max(0, logFlick.contentHeight - logFlick.height))
+                                    HoverHandler {
+                                        cursorShape: logText.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor
+                                    }
+                                }
+                            }
+                        }
+                        Item { width: 1; height: 6 }
+                    }
                 }
             }
 
@@ -1523,26 +1636,26 @@ ApplicationWindow {
                                 title: 'Show Client Name'
                                 desc: 'Adds "with Odin" (or your app) to the activity.'
                                 isNew: true
-                                checked: win.showClientName
-                                onToggled: win.showClientName = !win.showClientName
+                                checked: win.cfg.SHOW_CLIENT_NAME === true
+                                onToggled: win.flip('SHOW_CLIENT_NAME')
                             }
                             SettingRow {
                                 title: 'Show Server Name'
                                 desc: 'Uses your server name (' + win.serverName + ') instead of "Jellyfin".'
-                                checked: win.showServerName
-                                onToggled: win.showServerName = !win.showServerName
+                                checked: win.cfg.SHOW_SERVER_NAME === true
+                                onToggled: win.flip('SHOW_SERVER_NAME')
                             }
                             SettingRow {
                                 title: 'Hide Media Title'
                                 desc: 'Keeps what you are watching private.'
-                                checked: win.hideTitle
-                                onToggled: win.hideTitle = !win.hideTitle
+                                checked: win.cfg.HIDE_MEDIA_TITLE === true
+                                onToggled: win.flip('HIDE_MEDIA_TITLE')
                             }
                             SettingRow {
                                 title: 'Prefer Artist in Music Status'
                                 desc: 'Shows the artist (and album) instead of the track name.'
-                                checked: win.artistInStatus
-                                onToggled: win.artistInStatus = !win.artistInStatus
+                                checked: win.cfg.ARTIST_IN_STATUS === true
+                                onToggled: win.flip('ARTIST_IN_STATUS')
                             }
                         }
 
@@ -1551,15 +1664,15 @@ ApplicationWindow {
                             SettingRow {
                                 title: 'Show Small Logo'
                                 desc: 'The small round logo on the poster.'
-                                checked: win.showJfLogo
-                                onToggled: win.showJfLogo = !win.showJfLogo
+                                checked: win.cfg.SHOW_JELLYFIN_LOGO === true
+                                onToggled: win.flip('SHOW_JELLYFIN_LOGO')
                             }
                             SettingRow {
                                 title: 'Use Client Logo Instead'
                                 desc: 'Replaces the Jellyfin logo with your app logo.'
                                 isNew: true
-                                checked: win.showClientLogo
-                                onToggled: win.showClientLogo = !win.showClientLogo
+                                checked: win.cfg.SHOW_CLIENT_LOGO === true
+                                onToggled: win.flip('SHOW_CLIENT_LOGO')
                             }
                         }
 
@@ -1604,8 +1717,8 @@ ApplicationWindow {
                             SettingRow {
                                 title: 'Prefer IMDb External Links'
                                 desc: 'Uses IMDb for the title links when available.'
-                                checked: win.imdbLinks
-                                onToggled: win.imdbLinks = !win.imdbLinks
+                                checked: win.cfg.IMDB_EXTERNAL_LINKS === true
+                                onToggled: win.flip('IMDB_EXTERNAL_LINKS')
                             }
                         }
                     }
@@ -1681,7 +1794,7 @@ ApplicationWindow {
                             width: 150
                             outline: true
                             icon: '\uE711'
-                            text: 'Back to Example'
+                            text: win.live ? 'Now Playing' : 'Back to Example'
                             onClicked: { posterSearch.text = ''; bridge.search(''); bridge.clearComparison() }
                         }
                     }
@@ -1828,7 +1941,7 @@ ApplicationWindow {
                             title: 'Use Custom Posters'
                             desc: 'Posters from a custom URL, based on the IMDb ID.'
                             checked: win.customPosters
-                            onToggled: win.customPosters = !win.customPosters
+                            onToggled: backend.set('CUSTOM_POSTER_URL', win.customPosters ? '' : backend.defaultPosterUrl)
                         }
                         Item {
                             width: parent.width
@@ -1852,8 +1965,9 @@ ApplicationWindow {
                                 Field {
                                     width: parent.width - 100
                                     label: 'Poster URL'
-                                    text: 'https://btttr.cc/poster-n/imdb/poster-default/{imdb_id}.jpg?tag=none'
+                                    text: win.cfg.CUSTOM_POSTER_URL
                                     placeholder: 'https://…/{imdb_id}.jpg'
+                                    onEditingFinished: backend.set('CUSTOM_POSTER_URL', text.trim() || backend.defaultPosterUrl)
                                 }
                             }
                         }
@@ -1864,20 +1978,20 @@ ApplicationWindow {
                         SettingRow {
                             title: 'Always Use TMDB'
                             desc: 'TMDB first, even when Jellyfin has artwork.'
-                            checked: win.alwaysTmdb
-                            onToggled: win.alwaysTmdb = !win.alwaysTmdb
+                            checked: win.cfg.ALWAYS_USE_TMDB === true
+                            onToggled: win.flip('ALWAYS_USE_TMDB')
                         }
                         SettingRow {
                             title: 'Prefer Season Posters'
                             desc: 'Season posters instead of series posters.'
-                            checked: win.seasonPosters
-                            onToggled: win.seasonPosters = !win.seasonPosters
+                            checked: win.cfg.SEASON_OVER_SERIES === true
+                            onToggled: win.flip('SEASON_OVER_SERIES')
                         }
                         SettingRow {
                             title: 'Prefer Textless Posters'
                             desc: 'Posters without the title written on them.'
-                            checked: win.textlessPosters
-                            onToggled: win.textlessPosters = !win.textlessPosters
+                            checked: win.cfg.TEXTLESS_POSTERS === true
+                            onToggled: win.flip('TEXTLESS_POSTERS')
                         }
                     }
 
@@ -1890,8 +2004,19 @@ ApplicationWindow {
                                 x: 8
                                 width: parent.width - 16
                                 spacing: 14
-                                Field { label: 'API Key'; placeholder: 'Leave blank to disable'; secret: true }
-                                Field { label: 'Languages'; placeholder: 'e.g., en, fr' }
+                                Field {
+                                    label: 'API Key'
+                                    placeholder: 'Leave blank to disable'
+                                    secret: true
+                                    text: win.cfg.TMDB_API_KEY
+                                    onEditingFinished: backend.set('TMDB_API_KEY', text)
+                                }
+                                Field {
+                                    label: 'Languages'
+                                    placeholder: 'e.g., en, fr'
+                                    text: win.cfg.TMDB_LANGUAGES
+                                    onEditingFinished: backend.set('TMDB_LANGUAGES', text)
+                                }
                             }
                             Item { width: 1; height: 6 }
                         },
@@ -1900,20 +2025,20 @@ ApplicationWindow {
                             SettingRow {
                                 title: 'Search MusicBrainz'
                                 desc: 'Finds covers by artist and album when IDs are missing.'
-                                checked: win.searchMusicBrainz
-                                onToggled: win.searchMusicBrainz = !win.searchMusicBrainz
+                                checked: win.cfg.SEARCH_MUSICBRAINZ === true
+                                onToggled: win.flip('SEARCH_MUSICBRAINZ')
                             }
                             SettingRow {
                                 title: 'Always Use Cover Art Archive'
                                 desc: 'Cover Art Archive first, even when Jellyfin has a cover.'
-                                checked: win.alwaysCoverArt
-                                onToggled: win.alwaysCoverArt = !win.alwaysCoverArt
+                                checked: win.cfg.ALWAYS_USE_COVERART === true
+                                onToggled: win.flip('ALWAYS_USE_COVERART')
                             }
                             SettingRow {
                                 title: 'Prefer Release Covers'
                                 desc: 'Release artwork instead of release group artwork.'
-                                checked: win.releaseCovers
-                                onToggled: win.releaseCovers = !win.releaseCovers
+                                checked: win.cfg.RELEASE_OVER_GROUP === true
+                                onToggled: win.flip('RELEASE_OVER_GROUP')
                             }
                         }
                     ]
@@ -1949,12 +2074,8 @@ ApplicationWindow {
                                     width: (tiles.width - 42) / 4
                                     title: modelData.name
                                     icon: modelData.icon
-                                    checked: win.mediaTypes[modelData.key]
-                                    onToggled: {
-                                        const m = Object.assign({}, win.mediaTypes)
-                                        m[modelData.key] = !m[modelData.key]
-                                        win.mediaTypes = m
-                                    }
+                                    checked: win.cfg.MEDIA_TYPES.indexOf(modelData.key) >= 0
+                                    onToggled: win.toggleMediaType(modelData.key)
                                 }
                             }
                         }
@@ -1964,14 +2085,14 @@ ApplicationWindow {
                     Columns {
                         Card {
                             title: 'Libraries'
-                            subtitle: win.libraryMode === 0
+                            subtitle: win.cfg.LIBRARY_FILTER_MODE === 'Denylist'
                                       ? 'Selected libraries are hidden from Discord.'
                                       : 'Only selected libraries are shown on Discord.'
                             Segmented {
                                 x: 8
                                 options: ['Denylist', 'Allowlist']
-                                current: win.libraryMode
-                                onPicked: index => win.libraryMode = index
+                                current: win.cfg.LIBRARY_FILTER_MODE === 'Allowlist' ? 1 : 0
+                                onPicked: index => backend.set('LIBRARY_FILTER_MODE', ['Denylist', 'Allowlist'][index])
                             }
                             Item { width: 1; height: 8 }
                             Flow {
@@ -1979,12 +2100,46 @@ ApplicationWindow {
                                 width: parent.width - 16
                                 spacing: 8
                                 Repeater {
-                                    model: ['Movies', 'Shows', 'Anime', 'Music', 'Documentaries', 'Kids']
+                                    model: backend.libraries
                                     delegate: Chip {
-                                        required property string modelData
-                                        text: modelData
-                                        selected: win.librarySel.indexOf(modelData) >= 0
-                                        onClicked: win.librarySel = win.toggleIn(win.librarySel, modelData)
+                                        required property var modelData
+                                        text: modelData.name
+                                        selected: win.cfg.SELECTED_LIBRARIES.indexOf(modelData.id) >= 0
+                                        onClicked: backend.set('SELECTED_LIBRARIES', win.toggleIn(win.cfg.SELECTED_LIBRARIES, modelData.id))
+                                    }
+                                }
+                            }
+                            Row {
+                                x: 10
+                                spacing: 14
+                                visible: backend.libraries.length === 0
+                                height: visible ? 36 : 0
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: backend.librariesState === 'error' ? theme.red : theme.muted
+                                    font.pixelSize: 13
+                                    text: ({
+                                        loading: 'Loading your libraries…',
+                                        missing: 'Sign in to your server (Settings) to pick libraries.',
+                                        nouser: 'Your user was not found on the server.',
+                                        empty: 'No libraries found.',
+                                        error: 'Could not load your libraries.'
+                                    })[backend.librariesState] || 'Your libraries will appear here.'
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    visible: backend.librariesState !== 'loading'
+                                    text: 'Retry'
+                                    color: retryMouse.containsMouse ? theme.goldLight : theme.gold
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                    MouseArea {
+                                        id: retryMouse
+                                        anchors.fill: parent
+                                        anchors.margins: -6
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.loadLibraries()
                                     }
                                 }
                             }
@@ -1994,14 +2149,14 @@ ApplicationWindow {
                         rightCards: [
                             Card {
                                 title: 'Tags'
-                                subtitle: win.tagMode === 0
+                                subtitle: win.cfg.TAG_FILTER_MODE === 'Denylist'
                                           ? 'Media with these tags are hidden from Discord.'
                                           : 'Only media with these tags are shown on Discord.'
                                 Segmented {
                                     x: 8
                                     options: ['Denylist', 'Allowlist']
-                                    current: win.tagMode
-                                    onPicked: index => win.tagMode = index
+                                    current: win.cfg.TAG_FILTER_MODE === 'Allowlist' ? 1 : 0
+                                    onPicked: index => backend.set('TAG_FILTER_MODE', ['Denylist', 'Allowlist'][index])
                                 }
                                 Item { width: 1; height: 8 }
                                 Flow {
@@ -2009,12 +2164,12 @@ ApplicationWindow {
                                     width: parent.width - 16
                                     spacing: 8
                                     Repeater {
-                                        model: win.tags
+                                        model: win.cfg.SELECTED_TAGS
                                         delegate: Chip {
                                             required property string modelData
                                             text: modelData
                                             removable: true
-                                            onClicked: win.tags = win.toggleIn(win.tags, modelData)
+                                            onClicked: backend.set('SELECTED_TAGS', win.toggleIn(win.cfg.SELECTED_TAGS, modelData))
                                         }
                                     }
                                 }
@@ -2026,7 +2181,7 @@ ApplicationWindow {
                                     placeholder: 'Add a tag and press Enter'
                                     onAccepted: {
                                         const t = tagField.text.trim()
-                                        if (t && win.tags.indexOf(t) < 0) win.tags = win.tags.concat([t])
+                                        if (t && win.cfg.SELECTED_TAGS.indexOf(t) < 0) backend.set('SELECTED_TAGS', win.cfg.SELECTED_TAGS.concat([t]))
                                         tagField.text = ''
                                     }
                                 }
@@ -2044,17 +2199,53 @@ ApplicationWindow {
                 Columns {
                     Card {
                         title: 'Jellyfin Server'
-                        subtitle: bridge.connected ? 'Connected to ' + win.serverName + '.'
-                                                   : 'Sign in with Quick Connect, or paste an API key.'
+                        subtitle: backend.connected
+                                  ? (bridge.connected ? 'Connected to ' + win.serverName + '. ' : '') + 'Disconnect to edit.'
+                                  : 'Sign in with Quick Connect, or paste an API key.'
                         Item { width: 1; height: 2 }
                         Column {
                             x: 8
                             width: parent.width - 16
                             spacing: 14
-                            Field { label: 'Server Address'; placeholder: 'https://jellyfin.example.com' }
-                            Field { label: 'Username'; placeholder: 'Your Jellyfin username' }
-                            Field { label: 'API Key'; placeholder: 'Filled in by Quick Connect'; secret: true }
-                            GoldButton { width: parent.width; icon: ''; text: 'Quick Connect' }
+                            Field {
+                                label: 'Server Address'
+                                placeholder: 'https://jellyfin.example.com'
+                                readOnly: backend.connected
+                                text: win.cfg.JELLYFIN_HOST
+                                onEditingFinished: backend.set('JELLYFIN_HOST', text)
+                            }
+                            Field {
+                                label: 'Username'
+                                placeholder: 'Filled in by Quick Connect'
+                                readOnly: backend.connected
+                                text: win.cfg.JELLYFIN_USERNAME
+                                onEditingFinished: backend.set('JELLYFIN_USERNAME', text)
+                            }
+                            Field {
+                                label: 'API Key'
+                                placeholder: 'Filled in by Quick Connect'
+                                secret: true
+                                readOnly: backend.connected
+                                text: win.cfg.JELLYFIN_API_KEY
+                                onEditingFinished: backend.set('JELLYFIN_API_KEY', text)
+                            }
+                            Row {
+                                width: parent.width
+                                spacing: 10
+                                GoldButton {
+                                    width: (parent.width - 10) / 2
+                                    icon: '\uE8D7'
+                                    text: 'Quick Connect'
+                                    onClicked: { win.commitFields(); backend.quickConnect(); win.page = 0 }
+                                }
+                                GoldButton {
+                                    width: (parent.width - 10) / 2
+                                    outline: true
+                                    icon: win.connState > 0 ? '\uE711' : '\uE768'
+                                    text: ['Connect', 'Cancel', 'Disconnect'][win.connState]
+                                    onClicked: win.connectOrDisconnect()
+                                }
+                            }
                         }
                         Item { width: 1; height: 8 }
                     }
@@ -2064,20 +2255,22 @@ ApplicationWindow {
                         SettingRow {
                             title: 'Open on Startup'
                             desc: 'Launches Justice RPC when you log in.'
-                            checked: win.openOnStartup
-                            onToggled: win.openOnStartup = !win.openOnStartup
+                            checked: win.cfg.OPEN_ON_STARTUP === true
+                            onToggled: win.flip('OPEN_ON_STARTUP')
                         }
                         SettingRow {
                             title: 'Start Minimized'
                             desc: 'Starts hidden in the system tray.'
-                            checked: win.startMinimized
-                            onToggled: win.startMinimized = !win.startMinimized
+                            checked: win.cfg.START_MINIMIZED === true
+                            onToggled: win.flip('START_MINIMIZED')
                         }
                         SettingRow {
                             title: 'Close Button Minimizes to Tray'
                             desc: 'Keeps Justice RPC running when the window is closed.'
-                            checked: win.minimizeOnClose
-                            onToggled: win.minimizeOnClose = !win.minimizeOnClose
+                            checked: win.cfg.MINIMIZE_ON_CLOSE === true
+                            enabled: backend.trayAvailable
+                            opacity: enabled ? 1 : 0.45
+                            onToggled: win.flip('MINIMIZE_ON_CLOSE')
                         }
                     }
 
@@ -2087,26 +2280,26 @@ ApplicationWindow {
                             Stepper {
                                 title: 'Polling Rate'
                                 desc: 'How often Jellyfin is checked.'
-                                value: win.pollingRate
+                                value: win.cfg.POLLING_RATE
                                 minimum: 1
                                 maximum: 60
-                                onChanged: v => win.pollingRate = v
+                                onChanged: v => backend.set('POLLING_RATE', v)
                             }
                             Stepper {
                                 title: 'Seek Threshold'
                                 desc: 'Jump needed to resync the timer.'
-                                value: win.seekThreshold
+                                value: win.cfg.SEEK_THRESHOLD
                                 minimum: 1
                                 maximum: 120
-                                onChanged: v => win.seekThreshold = v
+                                onChanged: v => backend.set('SEEK_THRESHOLD', v)
                             }
                             Stepper {
                                 title: 'Paused Timeout'
                                 desc: 'Clears the activity after a pause.'
-                                value: win.pausedTimeout
+                                value: win.cfg.PAUSED_TIMEOUT
                                 step: 30
                                 maximum: 3600
-                                onChanged: v => win.pausedTimeout = v
+                                onChanged: v => backend.set('PAUSED_TIMEOUT', v)
                             }
                             Item { width: 1; height: 6 }
                             Text {
@@ -2120,8 +2313,8 @@ ApplicationWindow {
                             Segmented {
                                 x: 10
                                 options: ['Debug', 'Verbose', 'Info', 'Warning', 'Error']
-                                current: win.logLevel
-                                onPicked: index => win.logLevel = index
+                                current: Math.max(0, win.logLevels.indexOf(win.cfg.LOG_LEVEL))
+                                onPicked: index => backend.set('LOG_LEVEL', win.logLevels[index])
                             }
                             Item { width: 1; height: 8 }
                         },
@@ -2131,17 +2324,26 @@ ApplicationWindow {
                             Row {
                                 x: 8
                                 spacing: 10
-                                GoldButton { outline: true; icon: ''; text: 'Open Config' }
-                                GoldButton { outline: true; icon: ''; text: 'Open Log' }
+                                GoldButton { outline: true; icon: '\uE8A5'; text: 'Open Config'; onClicked: backend.openConfig() }
+                                GoldButton { outline: true; icon: '\uE9F9'; text: 'Open Log'; onClicked: backend.openLog() }
                             }
                             Item { width: 1; height: 10 }
                             Row {
                                 x: 8
                                 spacing: 14
-                                GoldButton { icon: ''; text: 'Check for Updates' }
+                                GoldButton {
+                                    icon: backend.updateState === 'available' ? '\uE896' : '\uE895'
+                                    text: backend.updateState === 'available' ? 'Download ' + backend.updateVersion : 'Check for Updates'
+                                    onClicked: backend.updateState === 'available' ? backend.openReleases() : backend.checkUpdates()
+                                }
                                 Text {
-                                    text: 'Version 0.2 preview'
-                                    color: theme.muted
+                                    text: 'Version ' + backend.version + ({
+                                        checking: '  ·  Checking…',
+                                        latest: '  ·  Up to date',
+                                        failed: '  ·  Could not check',
+                                        available: '  ·  Update available'
+                                    }[backend.updateState] || '')
+                                    color: backend.updateState === 'available' ? theme.gold : theme.muted
                                     font.pixelSize: 13
                                     anchors.verticalCenter: parent.verticalCenter
                                 }
@@ -2177,7 +2379,7 @@ ApplicationWindow {
             Text {
                 text: 'JUSTICE RPC'
                 color: theme.gold
-                font.family: 'Perpetua Titling MT'
+                font.family: theme.title
                 font.pixelSize: 19
                 font.bold: true
                 anchors.verticalCenter: parent.verticalCenter
@@ -2276,15 +2478,55 @@ ApplicationWindow {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: win.page = tab.index
+                            onClicked: { win.commitFields(); win.page = tab.index }
                         }
                     }
                 }
             }
         }
 
+        // Update available: opens the releases page
+        Glass {
+            id: updatePill
+            visible: backend.updateState === 'available'
+            anchors.right: statusPill.left
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            width: updateRow.width + 30
+            height: 40
+            scale: updateMouse.pressed ? 0.94 : updateMouse.containsMouse ? 1.05 : 1
+            Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutBack; easing.overshoot: 2 } }
+            Row {
+                id: updateRow
+                anchors.centerIn: parent
+                spacing: 8
+                Text {
+                    text: ''
+                    font.family: theme.icons
+                    font.pixelSize: 13
+                    color: theme.gold
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    text: 'Update ' + backend.updateVersion
+                    color: theme.gold
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+            MouseArea {
+                id: updateMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: backend.openReleases()
+            }
+        }
+
         // Connection status with a pulsing dot
         Glass {
+            id: statusPill
             anchors.right: parent.right
             anchors.rightMargin: 28
             anchors.verticalCenter: parent.verticalCenter
@@ -2322,7 +2564,7 @@ ApplicationWindow {
                     }
                 }
                 Text {
-                    text: ['Disconnected', 'Connecting…', 'Connected'][win.connState]
+                    text: backend.quickConnectCode ? 'Quick Connect…' : ['Disconnected', 'Connecting…', 'Connected'][win.connState]
                     color: theme.text
                     font.pixelSize: 13
                     font.weight: Font.DemiBold

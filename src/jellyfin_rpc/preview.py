@@ -1,36 +1,20 @@
-"""Qt Quick (QML) mockup of the Justice RPC interface.
+"""Live preview for the app: what is playing on Jellyfin, and poster lookups.
 
-It does not send anything to Discord. It reads your Jellyfin server (with your usual
-config) to show its real name and what is playing, and it can look up any movie or show
-to compare its posters.
-
-Run from the project folder:
-    uv run --extra gui python prototype/demo.py
+Everything here runs in background threads and only reads data: it never touches Discord.
 """
 
-import os
-import sys
 import threading
+from configparser import SectionProxy
 from contextlib import suppress
-from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import certifi
 import requests
-from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
-from PySide6.QtGui import QGuiApplication, QIcon
-from PySide6.QtQml import QQmlApplicationEngine
-from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtCore import Property, QObject, Signal, Slot
 
-from jellyfin_rpc.main import (
-    CLIENT_LOGOS,
-    build_auth_header,
-    get_default_paths,
-    get_device_id,
-    load_config,
-)
+from .main import CLIENT_LOGOS, build_auth_header, get_device_id
 
-ROOT = Path(__file__).resolve().parent.parent
 POLL_SECONDS = 5
 TICKS_PER_SECOND = 10_000_000
 DEFAULT_POSTER_URL = 'https://btttr.cc/poster-n/imdb/poster-default/{imdb_id}.jpg?tag=none'
@@ -46,8 +30,8 @@ def client_key(client: str) -> str:
     return ''
 
 
-class Bridge(QObject):
-    """Talks to Jellyfin, IMDb and TMDB in background threads and exposes results to QML."""
+class PreviewBridge(QObject):
+    """Reads Jellyfin, IMDb and TMDB in background threads and exposes the results to QML."""
 
     changed = Signal()
     searchChanged = Signal()
@@ -55,7 +39,7 @@ class Bridge(QObject):
     _search_done = Signal(object)
     _compare_done = Signal(object)
 
-    def __init__(self) -> None:
+    def __init__(self, config: SectionProxy) -> None:
         super().__init__()
         self._connected = False
         self._server_name = ''
@@ -64,18 +48,22 @@ class Bridge(QObject):
         self._comparison: dict[str, Any] = {}
         self._search_token = 0
         self._compare_token = 0
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._active = True
+        self._settings: dict[str, str] = {}
         self._poster_cache: dict[str, dict[str, Any]] = {}
-        self._host_lock = threading.Lock()
         self._resolved_host = ''
         self._user_id = ''
+        self._http = requests.Session()
+        self._http.verify = certifi.where()
+        self._device_id = get_device_id(config)
 
         self._result.connect(self._apply)
         self._search_done.connect(self._apply_search)
         self._compare_done.connect(self._apply_compare)
-
-        self._load_settings()
-        if self._ready and os.getenv('JUSTICE_DEMO_OFFLINE') != '1':
-            threading.Thread(target=self._loop, daemon=True).start()
+        self.reload(config)
+        threading.Thread(target=self._loop, daemon=True).start()
 
     # ---------- Properties read by QML ----------
 
@@ -87,19 +75,55 @@ class Bridge(QObject):
     def serverName(self) -> str:
         return self._server_name
 
-    @Property('QVariantMap', notify=changed)
+    @Property('QVariantMap', notify=changed)  # type: ignore[arg-type]
     def nowPlaying(self) -> dict[str, Any]:
         return self._now_playing
 
-    @Property('QVariantList', notify=searchChanged)
+    @Property('QVariantList', notify=searchChanged)  # type: ignore[arg-type]
     def searchResults(self) -> list[dict[str, Any]]:
         return self._search_results
 
-    @Property('QVariantMap', notify=searchChanged)
+    @Property('QVariantMap', notify=searchChanged)  # type: ignore[arg-type]
     def comparison(self) -> dict[str, Any]:
         return self._comparison
 
-    # ---------- Actions called by QML ----------
+    # ---------- Called by the app ----------
+
+    def reload(self, config: SectionProxy) -> None:
+        settings = {
+            key: config.get(key, '').strip()
+            for key in (
+                'JELLYFIN_HOST',
+                'JELLYFIN_API_KEY',
+                'JELLYFIN_USERNAME',
+                'TMDB_API_KEY',
+                'TMDB_LANGUAGES',
+                'CUSTOM_POSTER_URL',
+            )
+        }
+        with self._lock:
+            if settings == self._settings:
+                return
+            self._settings = settings
+            self._poster_cache.clear()
+            self._resolved_host = ''
+            self._user_id = ''
+            self._http.headers.update(
+                {
+                    'Accept': 'application/json',
+                    'Authorization': build_auth_header(
+                        self._device_id, settings['JELLYFIN_API_KEY']
+                    ),
+                }
+            )
+        self._wake.set()
+
+    def set_active(self, active: bool) -> None:
+        self._active = active
+        if active:
+            self._wake.set()
+
+    # ---------- Called by QML ----------
 
     @Slot(str)
     def search(self, query: str) -> None:
@@ -147,60 +171,53 @@ class Bridge(QObject):
             self._comparison = comparison
             self.searchChanged.emit()
 
-    # ---------- Settings ----------
+    # ---------- Jellyfin helpers ----------
 
-    def _load_settings(self) -> None:
-        self._ready = False
-        self._username = ''
-        self._custom_template = DEFAULT_POSTER_URL
-        self._tmdb_key = ''
-        self._tmdb_language = ''
-        self._http = requests.Session()
-        ini_path, _ = get_default_paths()
-        if not os.path.isfile(ini_path):
-            return
-        config = load_config(ini_path)
-        self._host = config.get('JELLYFIN_HOST', '').rstrip('/')
-        api_key = config.get('JELLYFIN_API_KEY', '')
-        self._username = config.get('JELLYFIN_USERNAME', '')
-        self._custom_template = config.get('CUSTOM_POSTER_URL', '').strip() or DEFAULT_POSTER_URL
-        self._tmdb_key = config.get('TMDB_API_KEY', '').strip()
-        languages = [lang.strip() for lang in config.get('TMDB_LANGUAGES', '').split(',')]
-        self._tmdb_language = next((lang for lang in languages if lang), '')
-        if not self._host or not api_key:
-            return
-        self._http.headers.update(
-            {
-                'Accept': 'application/json',
-                'Authorization': build_auth_header(get_device_id(config), api_key),
-            }
-        )
-        self._ready = True
+    def _setting(self, key: str) -> str:
+        with self._lock:
+            return self._settings.get(key, '')
+
+    def _is_ready(self) -> bool:
+        return bool(self._setting('JELLYFIN_HOST') and self._setting('JELLYFIN_API_KEY'))
 
     def _base(self) -> str:
-        with self._host_lock:
+        with self._lock:
             if not self._resolved_host:
-                self._resolved_host = self._resolve_host(self._http, self._host)
+                host = self._settings.get('JELLYFIN_HOST', '').rstrip('/')
+                self._resolved_host = self._resolve_host(host)
             return self._resolved_host
 
-    @staticmethod
-    def _resolve_host(http: requests.Session, host: str) -> str:
+    def _resolve_host(self, host: str) -> str:
         if host.startswith(('http://', 'https://')):
             return host
         for protocol in ('https://', 'http://'):
             try:
-                http.get(f'{protocol}{host}/System/Info/Public', timeout=5)
+                self._http.get(f'{protocol}{host}/System/Info/Public', timeout=5)
                 return f'{protocol}{host}'
             except requests.RequestException:
                 continue
         return f'http://{host}'
 
+    def _jellyfin_user_id(self) -> str:
+        if not self._user_id:
+            username = self._setting('JELLYFIN_USERNAME')
+            users = self._http.get(f'{self._base()}/Users', timeout=5).json()
+            self._user_id = next((u['Id'] for u in users if u.get('Name') == username), '')
+        return self._user_id
+
     # ---------- Now playing (polling) ----------
 
     def _loop(self) -> None:
         server_name = ''
-        stop = threading.Event()
-        while not stop.wait(0 if not server_name else POLL_SECONDS):
+        while True:
+            self._wake.wait(POLL_SECONDS)
+            self._wake.clear()
+            if not self._active:
+                continue
+            if not self._is_ready():
+                self._result.emit({'connected': False, 'server': '', 'now': {}})
+                server_name = ''
+                continue
             try:
                 if not server_name:
                     info = self._http.get(f'{self._base()}/System/Info', timeout=5).json()
@@ -208,15 +225,16 @@ class Bridge(QObject):
                 sessions = self._http.get(f'{self._base()}/Sessions', timeout=5).json()
                 now = self._pick_session(sessions)
                 self._result.emit({'connected': True, 'server': server_name, 'now': now})
-            except (requests.RequestException, ValueError):
+            except (requests.RequestException, ValueError, KeyError, TypeError):
+                server_name = ''
                 self._result.emit({'connected': False, 'server': '', 'now': {}})
-                stop.wait(POLL_SECONDS)
 
     def _pick_session(self, sessions: list[dict[str, Any]]) -> dict[str, Any]:
+        username = self._setting('JELLYFIN_USERNAME')
         playing = [
             s
             for s in sessions
-            if s.get('UserName') == self._username and s.get('NowPlayingItem', {}).get('Id')
+            if s.get('UserName') == username and s.get('NowPlayingItem', {}).get('Id')
         ]
         if not playing:
             return {}
@@ -279,7 +297,7 @@ class Bridge(QObject):
         results: list[dict[str, Any]] = []
         url = IMDB_SUGGEST_URL.format(letter=query[0].lower(), query=quote(query.lower()))
         with suppress(requests.RequestException, ValueError):
-            data = requests.get(url, timeout=8).json()
+            data = requests.get(url, timeout=8, verify=certifi.where()).json()
             for entry in data.get('d', []):
                 kind = IMDB_KINDS.get(entry.get('qid', ''))
                 if not kind or not str(entry.get('id', '')).startswith('tt'):
@@ -316,16 +334,17 @@ class Bridge(QObject):
         jellyfin_id: str,
         with_external: bool,
     ) -> dict[str, Any]:
+        tmdb_key = self._setting('TMDB_API_KEY')
         posters: dict[str, Any] = {
             'posterJellyfin': '',
             'posterTmdb': '',
             'posterCustom': '',
             'jfPublic': False,
             'inLibrary': False,
-            'hasTmdbKey': bool(self._tmdb_key),
+            'hasTmdbKey': bool(tmdb_key),
         }
-        if self._ready:
-            with suppress(requests.RequestException, ValueError, KeyError, IndexError):
+        if self._is_ready():
+            with suppress(requests.RequestException, ValueError, KeyError, IndexError, TypeError):
                 base = self._base()
                 posters['jfPublic'] = base.startswith('https://')
                 jellyfin_id = jellyfin_id or self._find_in_library(title, imdb_id, is_series)
@@ -337,38 +356,38 @@ class Bridge(QObject):
         if not with_external:
             return posters
 
-        if imdb_id and '{imdb_id}' in self._custom_template:
-            url = self._custom_template.replace('{imdb_id}', imdb_id)
+        template = self._setting('CUSTOM_POSTER_URL') or DEFAULT_POSTER_URL
+        if imdb_id and '{imdb_id}' in template:
+            url = template.replace('{imdb_id}', imdb_id)
             with suppress(requests.RequestException):
-                response = requests.get(url, timeout=8)
+                response = requests.get(url, timeout=8, verify=certifi.where())
                 if response.ok and response.headers.get('Content-Type', '').startswith('image/'):
                     posters['posterCustom'] = url
 
-        if self._tmdb_key and (tmdb_id or imdb_id):
-            params = {'api_key': self._tmdb_key}
-            if self._tmdb_language:
-                params['language'] = self._tmdb_language
-            with suppress(requests.RequestException, ValueError, IndexError):
-                if tmdb_id:
-                    kind = 'tv' if is_series else 'movie'
-                    url = f'https://api.themoviedb.org/3/{kind}/{tmdb_id}'
-                    path = requests.get(url, params=params, timeout=8).json().get('poster_path')
-                else:
-                    url = f'https://api.themoviedb.org/3/find/{imdb_id}'
-                    found = requests.get(
-                        url, params={**params, 'external_source': 'imdb_id'}, timeout=8
-                    ).json()
-                    matches = found.get('tv_results' if is_series else 'movie_results', [])
-                    path = matches[0].get('poster_path') if matches else None
-                if path:
-                    posters['posterTmdb'] = f'https://image.tmdb.org/t/p/w342{path}'
+        if tmdb_key and (tmdb_id or imdb_id):
+            posters['posterTmdb'] = self._tmdb_poster(tmdb_key, tmdb_id, imdb_id, is_series)
         return posters
 
-    def _jellyfin_user_id(self) -> str:
-        if not self._user_id:
-            users = self._http.get(f'{self._base()}/Users', timeout=5).json()
-            self._user_id = next((u['Id'] for u in users if u.get('Name') == self._username), '')
-        return self._user_id
+    def _tmdb_poster(self, tmdb_key: str, tmdb_id: str, imdb_id: str, is_series: bool) -> str:
+        params = {'api_key': tmdb_key}
+        languages = [lang.strip() for lang in self._setting('TMDB_LANGUAGES').split(',')]
+        if language := next((lang for lang in languages if lang), ''):
+            params['language'] = language
+        with suppress(requests.RequestException, ValueError, IndexError, AttributeError):
+            if tmdb_id:
+                kind = 'tv' if is_series else 'movie'
+                url = f'https://api.themoviedb.org/3/{kind}/{tmdb_id}'
+                data = requests.get(url, params=params, timeout=8, verify=certifi.where()).json()
+                path = data.get('poster_path')
+            else:
+                url = f'https://api.themoviedb.org/3/find/{imdb_id}'
+                params['external_source'] = 'imdb_id'
+                found = requests.get(url, params=params, timeout=8, verify=certifi.where()).json()
+                matches = found.get('tv_results' if is_series else 'movie_results', [])
+                path = matches[0].get('poster_path') if matches else None
+            if path:
+                return f'https://image.tmdb.org/t/p/w342{path}'
+        return ''
 
     def _find_in_library(self, title: str, imdb_id: str, is_series: bool) -> str:
         user_id = self._jellyfin_user_id()
@@ -395,43 +414,8 @@ class Bridge(QObject):
         return ''
 
     def _item_ids(self, item_id: str) -> dict[str, str]:
-        with suppress(requests.RequestException, ValueError, IndexError, KeyError):
+        with suppress(requests.RequestException, ValueError, IndexError, KeyError, TypeError):
             user_id = self._jellyfin_user_id()
             response = self._http.get(f'{self._base()}/Users/{user_id}/Items/{item_id}', timeout=5)
             return dict(response.json().get('ProviderIds', {}))
         return {}
-
-
-def main() -> int:
-    app = QGuiApplication(sys.argv)
-    QQuickStyle.setStyle('Basic')
-    app.setWindowIcon(QIcon(str(ROOT / 'images' / 'icons' / 'icon.png')))
-
-    bridge = Bridge()
-    engine = QQmlApplicationEngine()
-    engine.rootContext().setContextProperty('imagesDir', (ROOT / 'images').as_uri())
-    engine.rootContext().setContextProperty('bridge', bridge)
-    engine.load(Path(__file__).with_name('Main.qml'))
-    if not engine.rootObjects():
-        return 1
-
-    # Optional: --shot <folder> saves screenshots of each page, then quits (for testing)
-    if '--shot' in sys.argv:
-        out = Path(sys.argv[sys.argv.index('--shot') + 1])
-        window = engine.rootObjects()[0]
-        steps: list[tuple[int, Any]] = [(1500, lambda: window.setProperty('connState', 2))]
-        for i, name in enumerate(['home', 'discord', 'artwork', 'filters', 'settings']):
-            t = 2500 + i * 1300
-            steps.append((t, lambda i=i: window.setProperty('page', i)))
-            steps.append(
-                (t + 1100, lambda n=name: window.grabWindow().save(str(out / f'qml_{n}.png')))
-            )
-        steps.append((2500 + 5 * 1300 + 200, app.quit))
-        for delay, action in steps:
-            QTimer.singleShot(delay, action)
-
-    return app.exec()
-
-
-if __name__ == '__main__':
-    sys.exit(main())

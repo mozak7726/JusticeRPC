@@ -20,10 +20,12 @@ a = Analysis(
         ('jellyfin_rpc.ini', '.'),
         ('images/assets', 'images/assets'),
         ('images/icons', 'images/icons'),
+        ('images/clients', 'images/clients'),
+        ('src/jellyfin_rpc/qml', 'jellyfin_rpc/qml'),
         *collect_data_files('certifi'),
         *collect_data_files('language_data'),
     ],
-    hiddenimports=[],
+    hiddenimports=['PySide6.QtQuick', 'PySide6.QtQuickWidgets', 'PySide6.QtQuickControls2'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -33,6 +35,35 @@ a = Analysis(
 )
 # direct_url.json only records the local build folder: keep it out of the release
 a.datas = [entry for entry in a.datas if not entry[0].endswith('direct_url.json')]
+
+# The interface only uses Qt Quick (Basic style and effects): leave out the rest of Qt
+UNUSED_QT = (
+    'WebEngine', 'WebChannel', 'WebView', 'Quick3D', 'Qt3D', 'Qt63D', 'Pdf', 'Charts',
+    'DataVisualization', 'Graphs', 'Multimedia', 'Location', 'Positioning', 'Sensors', 'Scxml',
+    'StateMachine', 'RemoteObjects', 'TextToSpeech', 'VirtualKeyboard', 'SpatialAudio',
+    'Bluetooth', 'Nfc', 'SerialPort', 'SerialBus', 'ShaderTools', 'Designer', 'Help', 'Test',
+    'Sql', 'Qt5Compat', 'Lottie', 'Scene2D', 'Scene3D',
+)
+UNUSED_STYLES = ('Material', 'Universal', 'Fusion', 'Imagine', 'FluentWinUI3', 'Windows', 'macOS', 'iOS')
+
+
+def is_needed(dest):
+    parts = dest.replace(os.sep, '/').split('/')
+    if parts[0] != 'PySide6':
+        return True
+    if parts[1] == 'qml':
+        if len(parts) > 3 and parts[2] not in ('QtQuick', 'QtQml'):
+            return False
+        if len(parts) > 4 and parts[3] == 'Controls' and parts[4] in UNUSED_STYLES:
+            return False
+        return not any(name in part for part in parts[3:4] for name in UNUSED_QT)
+    if parts[1] == 'translations':
+        return 'webengine' not in parts[-1].lower()
+    return parts[-1] != 'opengl32sw.dll' and not any(name in parts[-1] for name in UNUSED_QT)
+
+
+a.binaries = [entry for entry in a.binaries if is_needed(entry[0])]
+a.datas = [entry for entry in a.datas if is_needed(entry[0])]
 pyz = PYZ(a.pure)
 
 exe = EXE(
